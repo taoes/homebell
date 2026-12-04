@@ -1,378 +1,137 @@
-# HomeBell — 家庭可视门铃 / 一对一视频通话系统
+# HomeBell — 家庭可视门铃（手机 → 电视）
 
-HomeBell 是一套面向家庭场景的一对一视频通话系统：手机端发起呼叫，Android TV 端自动接听并全屏显示门口画面，可用作可视门铃或远程看家。项目由三部分组成：Android 手机 App、Android TV App（小米电视 S65 实测，支持 USB UVC 摄像头）和 Spring Boot 信令后端。通话基于 WebRTC，默认局域网 P2P 直连、coturn 中继兜底，后端不转发媒体，因此一台低配机器即可部署。后端负责设备在线状态、呼叫信令、固定 Token 鉴权，以及通过 ADB 查询/唤醒电视；TV 端常驻信令服务，20 秒心跳、60 秒判离线，支持开机自启、ADB 广播复活与 WorkManager 兜底。系统没有账号体系和数据库，Redis 只保存设备心跳 TTL，整体轻量、可自托管。
+手机一键呼叫，电视自动接听并全屏显示门口画面。整套系统可以跑在家里的一台低配电脑或 NAS 上。
 
----
+![HomeBell 工作原理手绘图](docs/architecture-sketch.png)
+
+## 一句话看懂
+
+- **手机发起呼叫** —— 后端把来电转给电视。
+- **电视免确认接听** —— 收到来电直接进入全屏通话界面。
+- **画面和声音点对点直连** —— 手机与电视之间走 WebRTC，服务器不转发媒体。
+- **后端只做三件事** —— 记录谁在线、帮忙递话（信令）、必要时用 ADB 叫醒电视。
+
+没有账号体系、没有数据库；Redis 只保存"谁在线"，120 秒自动过期。
+
+## 组件清单
+
+| 组件 | 技术 | 跑在哪 | 作用 |
+|---|---|---|---|
+| 手机 App | Android · Kotlin | 手机 | 呼叫、挂断、切换摄像头、看画面 |
+| 电视 App | Android TV · Kotlin | 电视 | 免确认接听、全屏显示、USB 摄像头 |
+| 信令后端 | Spring Boot · Java 17 | 电脑 / NAS / 树莓派 | 心跳、信令转发、接口 Token、ADB 遥控 |
+| Redis | Redis 6+ | 与后端同机或 Docker | 设备在线状态（TTL 自动过期） |
+| coturn（可选） | coturn | 与后端同机 | 手机和电视不在同一网络时做中继兜底 |
+| adb（可选） | Android platform-tools | 与后端同机 | 查询电视状态、亮屏唤醒 |
 
 ## 功能特性
 
 | 端 | 能力 |
 |---|---|
-| **手机 App** | 呼叫 TV、挂断；通话中切换前后摄像头；本地/远端画面全屏与小窗切换；通话画面跟随手机物理方向（横屏/竖屏）；首页展示 TV 在线、ADB 可达、前台、亮屏状态，支持手动刷新与一键唤起 TV |
-| **TV App** | 来电免确认自动接通；远端画面全屏 + 本地小窗悬浮 + 挂断按钮；挂断后退出整个应用；USB UVC 摄像头预览；无摄像头时降级为占位/语音 |
-| **后端** | WebSocket 信令 + 心跳；Redis 设备在线状态（TTL 自动过期）；固定 Token 接口鉴权；ADB 查询/亮屏拉起 TV；心跳超时后 ADB 广播兜底复活 |
+| 手机 | 呼叫 / 挂断、切换前后摄像头、全屏与小窗切换、跟随手机横竖屏、TV 状态查看与一键唤起 |
+| 电视 | 来电自动接通、远端全屏 + 本地悬浮小窗、挂断后退出应用、USB 摄像头或纯语音 |
+| 后端 | 设备在线状态、信令转发、固定 Token 鉴权、ADB 查状态 / 唤醒、心跳超时兜底复活 |
 
----
+## 工作原理
 
-## 架构总览
+1. **呼叫**：手机通过 WebSocket 把呼叫请求发给后端，后端转发给电视。
+2. **接听**：电视收到来电后自动进入通话界面，整个过程不需要遥控器确认。
+3. **直连**：双方交换 SDP 与 ICE 候选，在同一局域网内直接建立视频/语音通道；跨网络时由 coturn 中继兜底。
+4. **保活**：电视每 20 秒心跳一次；超过 60 秒没心跳判定离线，后端可尝试用 ADB 广播唤醒电视。
 
-```
-┌────────────┐   WebSocket /ws :8080   ┌─────────────────────┐   TTL 120s   ┌──────────┐
-│ Android    │ ◄─────────────────────► │ HomeBell Backend    │ ◄──────────► │ Redis 7  │
-│ Phone      │  REGISTER / HEARTBEAT   │ Spring Boot (Java)  │              │          │
-│ ("phone")  │  CALL / RING / SDP /ICE │                     │              └──────────┘
-└─────┬──────┘  ACCEPT / HANGUP       └──────────┬──────────┘
-      │                                          │ ADB（心跳停了才用）
-      │ WebRTC P2P（局域网优先，coturn 兜底）      │ am broadcast / am start
-      ▼                                          ▼
-┌────────────┐   STUN/TURN :3478       ┌──────────────────────┐
-│ Android TV │ ◄─────────────────────► │ Coturn（可选）        │
-│ ("tv")     │                         │ docker / 独立部署     │
-└────────────┘                         └──────────────────────┘
-```
+## 流量与带宽
 
-核心设计：
+默认 720p@30 视频 + Opus 语音，码率自适应。以下为估算值，实际会随画面复杂度、网络质量与编码器波动。
 
-- **媒体走 P2P，后端只做信令** —— 服务器不承担媒体带宽，家庭宽带即可跑。
-- **双人固定拓扑**（`phone` + `tv`）—— 无账号、无房间、无数据库。
-- **优雅恢复而非永久在线** —— TV 被系统杀掉或深度休眠时，依赖 ADB 广播 / WorkManager 尽力救回。
-- **配置分级** —— 编译期默认值在 `FeatureFlags`，运行期可改项在 App 内设置（`AppSettings`）。
+| 场景 | 占用带宽 | 流量估算 | 说明 |
+|---|---|---|---|
+| 局域网 P2P 通话 | 每方向约 1–2 Mbps | 约 0.45–0.9 GB/小时/方向 | 不消耗运营商流量，只占 Wi-Fi |
+| 双向视频（两端都开摄像头） | 合计约 2–4 Mbps | 约 0.9–1.8 GB/小时 | 手机用移动网络时按此消耗 |
+| 仅语音（关闭摄像头） | 约 32–64 kbps | 约 15–30 MB/小时 | 适合网络较差时 |
+| 信令与心跳 | 几乎为 0 | 每台设备 < 1 MB/天 | 20 秒一次，只有文本消息 |
+| coturn 中继（跨网兜底） | 服务器中转约 2–4 Mbps | 约 0.9–1.8 GB/小时 | 服务器流量与带宽成本翻倍 |
+| SFU 半中继（可选） | 服务器约 1.2 Mbps | 约 0.5 GB/小时 | 下行固定 600 kbps |
 
----
+参考：一次 10 分钟的双向视频通话约消耗 150–300 MB；手机流量呼叫 1 小时约 1 GB 量级。
 
-## 目录结构
+默认走 P2P 时，后端只转发信令、不转发音视频，所以家用宽带和 NAS 的压力很小；只有跨网打洞失败走 coturn 时，中继服务器才会承担媒体流量。
 
-```
-client/
-├── core/      # 共享模块：信令客户端、WebRTC 引擎、通话状态机、配置
-├── mobile/    # 手机 App
-└── tv/        # Android TV App（Leanback）
-backend/       # Spring Boot 信令服务 + 部署脚本（homebell.sh / install-deps.sh）
-mediasoup/     # 可选 SFU sidecar（当前默认 p2p，未启用）
-```
-
----
-
-## 环境依赖
-
-| 依赖 | 版本 | 用途 |
-|---|---|---|
-| JDK | 17+ | 后端编译与运行 |
-| Maven | 3.9+ | 后端打包 |
-| Redis | 6+ | 设备心跳与在线状态 |
-| Android SDK | API 35 / Build Tools 36 | 编译客户端 |
-| adb | 最新 platform-tools | 安装 APK、TV 查询/唤醒 |
-| Docker Compose | 可选 | 一键启动后端 + Redis + coturn |
-
-TV 需要固定局域网 IP，并开启开发者选项 → USB 调试（默认端口 5555）。
-
----
+想省流量可以关闭摄像头只用语音，或把客户端默认的 1280×720@30 调低（见 `client/core/.../webrtc/WebRtcEngine.kt`）。
 
 ## 快速开始
 
-### 1. 启动后端（本地 JAR，推荐）
+1. 按 [构建与部署指南](BUILD.md) 安装依赖、启动 Redis 和后端。
+2. 在手机和电视上安装 HomeBell APK（可自行编译，也可直接使用构建产物）。
+3. 在两端 App 的设置里填写信令地址与接口 Token，然后在手机上点"呼叫"。
 
-```bash
-cd backend
+详细步骤、需要修改的配置项和排障方法都在 [BUILD.md](BUILD.md) 中。
 
-# 首次：安装 JDK17+ / adb / curl（macOS、Debian/Ubuntu、Fedora、Arch）
-./install-deps.sh
+## 关键配置
 
-# 打包
-mvn -DskipTests package
+**客户端**：在 App 设置页填写信令地址（`ws://` 或 `wss://`）和接口 Token；默认值位于 `client/core/.../config/FeatureFlags.kt`。
 
-# 启动（默认端口 8080，Redis localhost:6379）
-./homebell.sh start
+**后端**：通过环境变量注入，无需改代码。
 
-# 查看状态 / 停止 / 重启
-./homebell.sh status
-./homebell.sh stop
-./homebell.sh restart
-```
-
-`homebell.sh` 支持的环境变量：
-
-| 变量 | 默认值 | 说明 |
-|---|---|---|
-| `PORT` | 8080 | 服务端口 |
-| `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD` | localhost / 6379 / 空 | Redis 连接 |
-| `HOMBELL_API_TOKEN` | 空 | 接口鉴权 Token；留空时启动自动生成 UUID 并打印到日志 |
-| `HOMBELL_TV_ADB_SERIAL` | 空 | 电视 ADB 地址，如 `192.0.2.10:5555` |
-| `HOMBELL_REVIVE_TV_IP` | 空 | 电视固定局域网 IP（ADB 复活用） |
-| `HOMBELL_TURN_PASSWORD` | 空 | coturn 凭据 |
-| `JAVA_OPTS` | 空 | 如 `-Xms256m -Xmx512m` |
-| `APP_ARGS` | 空 | 额外 Spring 参数 |
-| `JAR` / `PID_FILE` / `LOG_FILE` | target 下默认 | 自定义路径 |
-
-示例：
-
-```bash
-HOMBELL_API_TOKEN="你的Token" \
-HOMBELL_TV_ADB_SERIAL="192.0.2.10:5555" \
-HOMBELL_REVIVE_TV_IP="192.0.2.10" \
-HOMBELL_TURN_PASSWORD="你的TURN密码" \
-./homebell.sh start
-```
-
-Docker 方式（含 Redis + coturn，以下变量必填）：
-
-```bash
-TV_IP=192.0.2.10 TURN_PASSWORD="你的TURN密码" API_TOKEN="你的Token" ./run-compose.sh
-docker compose -f backend/docker-compose.yml ps
-```
-
-### 2. 编译客户端
-
-```bash
-./build-client.sh
-# 或手动
-cd client
-./gradlew :mobile:assembleDebug :tv:assembleDebug
-```
-
-产物：
-
-```
-client/mobile/build/outputs/apk/debug/mobile-debug.apk
-client/tv/build/outputs/apk/debug/tv-debug.apk
-```
-
-### 3. 安装与使用
-
-```bash
-adb connect <TV_IP>:5555
-adb install -r client/tv/build/outputs/apk/debug/tv-debug.apk
-adb install -r client/mobile/build/outputs/apk/debug/mobile-debug.apk
-```
-
-使用流程：
-
-1. TV 端打开 HomeBell，信令服务常驻，保持其屏幕状态可唤醒。
-2. 手机首页查看 TV 状态；不在线时先“打开电视”，在线后发起呼叫。
-3. TV 收到 RING 后**免确认**直接进入通话界面。
-4. 通话中可切换前后摄像头；手机旋转时 TV 画面同步横屏/竖屏。
-5. 任意一侧挂断：手机返回首页；TV 结束通话并退出应用。
-
----
-
-## 构建
-
-### 环境要求
-
-| 组件 | 要求 |
+| 环境变量 | 作用 |
 |---|---|
-| JDK | 17+ |
-| Maven | 3.9+ |
-| Android SDK | API 35 + Build Tools 36 |
-| Gradle | 使用仓库自带 wrapper（`./gradlew`），无需单独安装 |
+| `HOMBELL_API_TOKEN` | 接口鉴权 Token；不填则启动时自动生成 UUID 并打印到日志 |
+| `HOMBELL_TV_ADB_SERIAL` | 电视 ADB 地址，如 `<TV_IP>:5555` |
+| `HOMBELL_REVIVE_TV_IP` | 电视固定局域网 IP，用于离线唤醒 |
+| `HOMBELL_TURN_PASSWORD` | coturn 凭据 |
+| `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD` | Redis 连接 |
+| `PORT` | 后端端口，默认 8080 |
 
-### 后端
+Token 的生成规则：环境变量有值就用它；没有则每次启动生成一个新的 UUID，并写入启动日志。自动生成的 Token 重启后会变化，想固定就设置环境变量。
 
-```bash
-cd backend
+## 接口
 
-# Maven 打包（跳过测试）
-mvn clean package -DskipTests
-
-# 产物
-# target/homebell-backend-0.1.0-SNAPSHOT.jar
-```
-
-也可以使用根目录脚本：
-
-```bash
-./build-backend.sh              # 仅 Maven 打包
-DOCKER=1 ./build-backend.sh     # Maven 打包 + 构建 Docker 镜像
-```
-
-### 客户端
-
-```bash
-cd client
-
-# 同时构建手机端与 TV 端
-./gradlew :mobile:assembleDebug :tv:assembleDebug
-
-# 或使用根目录脚本
-./build-client.sh
-```
-
-产物：
-
-```
-client/mobile/build/outputs/apk/debug/mobile-debug.apk   # 手机
-client/tv/build/outputs/apk/debug/tv-debug.apk           # 电视
-```
-
-### 构建说明
-
-- 信令地址、接口 Token 等默认值位于 `client/core/.../config/FeatureFlags.kt`，也可在 App 设置页运行期修改。
-- 仓库未包含签名文件；如需 Release 包，请在 `client/*/build.gradle.kts` 中自行配置 `signingConfigs`。
-- 首次构建会下载 Gradle 与 Android 依赖，耗时较长。
-
----
-
-## 配置说明
-
-### 客户端网络预设
-
-位置：`client/core/src/main/java/com/homebell/core/config/AppSettings.kt`（App 设置页可直接选择或手填）。
-
-| 环境 | 信令地址（示例，请替换） |
-|---|---|
-| 生产 | `wss://<你的域名>/ws` |
-| 测试 | `ws://192.0.2.10:8080/ws` |
-| 开发 | `ws://192.0.2.11:8080/ws` |
-
-默认值在 `FeatureFlags.SIGNALING_SERVER_URL`，运行期修改会写入 SharedPreferences 并立即生效。
-
-### 接口鉴权（固定 Token）
-
-所有 `/api/**` 请求需携带：
-
-```
-X-Auth-Token: <token>
-# 或 Authorization: Bearer <token>
-```
-
-Token 在服务启动时确定，永不过期，规则如下：
-
-1. 环境变量 `HOMBELL_API_TOKEN` 有值 → 使用该值；
-2. 未配置 → 启动时自动生成一个 UUID，并打印到日志。
-
-```bash
-# 方式一：启动时指定（推荐，重启后保持不变）
-HOMBELL_API_TOKEN="你的Token" ./homebell.sh start
-
-# 方式二：不指定，从启动日志中获取自动生成的 Token
-grep "\[AUTH\]" backend/logs/homebell.log | tail -1
-# [AUTH] 未配置 HOMBELL_API_TOKEN，已自动生成接口 Token: 3f2c...
-```
-
-⚠️ 自动生成的 Token 仅对本次启动有效，重启后会变化；如需固定值请使用环境变量。
-
-手机端在“设置 → 接口 Token”填写相同值（可理解为密码）。
-
-### 关键配置项
-
-`FeatureFlags.kt`：
-
-| 开关 | 默认值 | 说明 |
-|---|---|---|
-| `SIGNALING_SERVER_URL` | `ws://192.0.2.10:8080/ws`（占位） | 信令地址 |
-| `API_TOKEN` | 空 | 接口鉴权 Token（需与后端一致） |
-| `MEDIA_BRIDGE_ENABLED` / `MEDIA_BRIDGE_MODE` | true / `sfu-half` | 媒体桥；sidecar 不可用时自动降级 P2P |
-| `HEARTBEAT_INTERVAL_MS` | 20000 | 心跳间隔 |
-| `LAN_PREFERRED` | true | ICE 候选局域网优先 |
-
-`backend/src/main/resources/application.yml`：
-
-| 属性 | 默认值 | 说明 |
-|---|---|---|
-| `spring.data.redis.host` | localhost | Redis 地址 |
-| `homebell.security.api-token` | `${HOMBELL_API_TOKEN}`（空） | 接口 Token |
-| `homebell.tv.adb-serial` | `${HOMBELL_TV_ADB_SERIAL}`（空） | 后端执行 ADB 的目标电视 |
-| `homebell.revive.enabled` | true | ADB 复活总开关 |
-| `homebell.revive.tv-ip` | `${HOMBELL_REVIVE_TV_IP}`（空） | TV 固定 IP |
-| `homebell.revive.schedule.cron` | `0 */5 * * * *` | 复活任务节奏 |
-| `homebell.media-bridge.mode` | `p2p` | 当前生效的媒体模式 |
-
----
-
-## HTTP 接口
+所有 `/api/**` 请求需要携带 `X-Auth-Token` 请求头。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/coturn` | 下发 STUN/TURN 与媒体桥配置 |
-| GET | `/api/tv/state` | 返回 `online / adbOk / foreground / resumed` |
-| POST | `/api/tv/open` | 通过 ADB 亮屏并拉起 TV 主界面 |
+| GET | `/api/coturn` | 下发 STUN / TURN 配置 |
+| GET | `/api/tv/state` | 返回电视在线、ADB 可达、前台、亮屏状态 |
+| POST | `/api/tv/open` | 通过 ADB 亮屏并拉起电视 App |
 
-示例：
-
-```bash
-TOKEN="你的Token"
-curl -H "X-Auth-Token: $TOKEN" http://127.0.0.1:8080/api/tv/state
-curl -X POST -H "X-Auth-Token: $TOKEN" http://127.0.0.1:8080/api/tv/open
-```
-
----
-
-## 信令协议
-
-核心 10 种（P2P 路径）：
+## 信令消息
 
 | 类型 | 方向 | 用途 |
 |---|---|---|
-| REGISTER | client → server | 设备注册（含 localIp/publicIp） |
-| HEARTBEAT | client → server | 每 20s，续 Redis TTL |
-| CALL | phone → server → tv | 发起呼叫 |
-| RING | server → tv | TV 进入来电/接通流程 |
-| ACCEPT / REJECT | tv → server → phone | 接受 / 拒绝 |
-| SDP_OFFER / SDP_ANSWER | phone ↔ tv | P2P 媒体协商 |
-| ICE_CANDIDATE | 双向 | 候选交换 |
+| REGISTER / HEARTBEAT | 客户端 → 后端 | 注册设备、维持在线 |
+| CALL / RING | 手机 → 后端 → 电视 | 发起呼叫、电视响铃 |
+| ACCEPT / REJECT | 电视 → 后端 → 手机 | 接听 / 拒绝 |
+| SDP_OFFER / SDP_ANSWER | 手机 ↔ 电视 | 媒体协商 |
+| ICE_CANDIDATE | 双向 | 网络候选交换 |
 | HANGUP | 双向 | 结束通话 |
 
-可选 SFU 4 种（`media-bridge.mode != p2p` 时使用）：`MEDIA_TRANSPORT_CONFIG`、`MEDIA_PRODUCER_READY`、`MEDIA_CONSUMER_READY`、`MEDIA_BRIDGE_ERROR`。
+此外还有 4 种可选的 SFU 协商消息（`MEDIA_TRANSPORT_CONFIG` 等），仅在启用 mediasoup 媒体桥时使用；当前默认走 P2P。
 
----
+## TV 保活
 
-## TV 保活策略
+- 开机自启（部分电视系统会拦截，属于系统限制）。
+- 20 秒心跳；断线后指数退避重连。
+- 空闲时不启前台服务、不持有 WakeLock；振铃/通话时才提升优先级。
+- 心跳超时后，后端通过 ADB 广播唤醒；WorkManager 每 15 分钟兜底检查。
 
-```
-开机 → BootReceiver（尽力而为，OEM 可能拦截）→ SignalingService
-        • WebSocket + 20s 心跳 + 指数退避重连
-        • 空闲不启前台服务；振铃/通话才 startForeground + WakeLock
-心跳中断 60s → 后端 ReviveService（每 5min 扫描，同设备 30min 冷却）
-        → adb connect + am broadcast com.homebell.REVIVE_SIGNAL
-TV 收到广播 → 只恢复 WebSocket，不拉起界面、不抢 WakeLock
-备用：WorkManagerGuardian 每 15min 检查连接并按需重启
-```
-
-| 场景 | 结果 |
-|---|---|
-| 深度休眠 / Doze | ADB 可能不可达 → 接受，用户手动打开 |
-| OEM 激进杀进程 | 依赖 ADB + WorkManager 最终恢复 |
-| TV 重启 | BootReceiver 可能被拦截 → 用户手动打开 |
-
-原则：**没有永久在线，只做优雅恢复。**
-
----
+原则是"优雅恢复"，而不是"永久在线"：电视深度休眠时 ADB 也可能不可达，此时需要手动打开 App。
 
 ## 常见问题
 
-**电视一直显示离线？**
+- **电视显示离线**：确认电视 App 在运行、后端地址与端口正确、Token 一致。
+- **接口返回 401**：两端 Token 不一致；在后端启动日志里可以找到当前 Token。
+- **WebSocket 连不上**：检查地址、端口和防火墙；`ws://` 对应 HTTP，`wss://` 对应 HTTPS。
+- **通话黑屏**：先让手机和电视连同一个 Wi-Fi；仍然失败再检查 coturn 中继。
+- **ADB 唤醒无效**：电视休眠或 IP 变化都可能导致不可达；确认电视已绑定固定 IP。
+- **电视桌面图标不更新**：桌面会缓存 banner，重启电视或清除桌面缓存即可刷新。
 
-```bash
-adb connect <TV_IP>:5555
-./homebell.sh status
-grep -E "\[WS\]|\[HEARTBEAT\]" backend/logs/homebell.log | tail -20
-```
-
-**接口返回 401？** 检查请求头 `X-Auth-Token` 与后端 `homebell.security.api-token`、手机端设置里的 Token 是否一致。
-
-**WebSocket 连不上？** 核对 App 里的信令地址与后端端口；确认 8080 未被防火墙拦截；`ws://` 对应 HTTP，`wss://` 对应 HTTPS。
-
-**通话黑屏 / ICE 失败？** 先确认两台设备在同一 Wi-Fi；`nc -zv coturn.local 3478` 检查 coturn；必要时把 `LAN_PREFERRED` 设为 `false` 优先走 TURN。
-
-**ADB 复活不生效？** 手动验证：
-
-```bash
-adb shell am broadcast -a com.homebell.REVIVE_SIGNAL
-adb logcat -s ReviveReceiver SignalingClient
-```
-
-**TV 桌面图标仍是旧图？** 小米桌面会缓存 banner，重启电视或清除桌面缓存即可刷新。
-
----
+具体命令与更多排障方法见 [BUILD.md](BUILD.md#常见问题)。
 
 ## 已知限制
 
-- 仅支持一对设备（`phone` ↔ `tv`），无多房间与账号体系。
-- TV 深度休眠时无法保证呼入可达。
-- 后端 ADB 相关能力要求其运行在能访问电视的同一局域网内。
-- mediasoup SFU 半中继尚未启用，当前固定为 P2P 直连。
-
----
+- 仅支持一对设备（手机 ↔ 电视），没有多房间和账号体系。
+- 电视深度休眠时无法保证呼入可达。
+- ADB 相关功能要求后端与电视在同一局域网。
+- 仓库不包含签名文件，正式发布需自行配置签名。
 
 ## 许可证
 
