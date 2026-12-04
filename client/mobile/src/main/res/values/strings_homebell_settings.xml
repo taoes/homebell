@@ -31,6 +31,15 @@
     <string name="card_camera_title">允许使用摄像头</string>
     <string name="card_camera_hint">关闭后 App 不会申请摄像头权限（仅语音）</string>
 
+    <!-- 后台与来电 -->
+    <string name="card_keep_alive_title">后台保活（常驻通知）</string>
+    <string name="card_keep_alive_hint">开启后 App 常驻后台运行，TV 才能随时呼叫到你；关闭后仅前台可接听</string>
+    <string name="card_battery_title">忽略电池优化</string>
+    <string name="card_battery_hint">系统将 App 加入电池白名单，降低被休眠查杀的概率</string>
+    <string name="card_battery_button">去设置</string>
+    <string name="card_oem_title">厂商后台保护</string>
+    <string name="card_oem_hint">小米/华为/OPPO/vivo 还需在系统设置中允许 HomeBell「自启动」并关闭「智能省电」，否则后台来电可能收不到</string>
+
     <string name="card_device_id_title">设备 ID（硬编码）</string>
     <string name="card_device_id_phone">phone（手机）</string>
     <string name="card_device_id_tv">tv（电视）</string>

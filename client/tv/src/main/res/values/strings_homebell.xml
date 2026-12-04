@@ -16,10 +16,18 @@
     <string name="tv_hangup_button">挂断</string>
     <string name="tv_open_settings">打开设置</string>
 
-    <string name="tv_waiting_title">等待来电</string>
-    <string name="tv_waiting_hint">请用手机端呼叫此设备</string>
+    <string name="tv_waiting_title">视频对讲</string>
+    <string name="tv_waiting_hint">可呼叫手机，也可用手机呼叫此设备</string>
     <string name="tv_incoming_title">手机来电</string>
     <string name="tv_incoming_sub">HomeBell 视频通话</string>
+
+    <!-- 呼叫手机（TV 主叫） -->
+    <string name="tv_call_phone">呼叫手机</string>
+    <string name="tv_calling_phone">正在呼叫手机…</string>
+    <string name="tv_cancel_call">取消呼叫</string>
+    <string name="tv_phone_status_unknown">手机：未知</string>
+    <string name="tv_phone_online">手机 · 在线</string>
+    <string name="tv_phone_offline">手机 · 离线</string>
 
     <string name="tv_card_signaling_title">信令服务器</string>
     <string name="tv_card_media_bridge_title">SFU 下行转码（省流量）</string>

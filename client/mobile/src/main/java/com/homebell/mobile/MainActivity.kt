@@ -17,15 +17,12 @@ import androidx.core.content.ContextCompat
 import com.homebell.core.config.AppSettings
 import com.homebell.core.config.FeatureFlags
 import com.homebell.core.signaling.ConnectionState
-import com.homebell.core.signaling.MessageType
 import com.homebell.core.signaling.SignalingClient
-import com.homebell.core.signaling.SignalingMessage
-import com.homebell.core.state.CallEvent
-import com.homebell.core.state.CallState
-import com.homebell.core.state.CallStateMachine
 import com.homebell.core.tv.TvRemoteClient
-import com.homebell.core.webrtc.CallMediaSession
+import com.homebell.core.state.CallState
+import com.homebell.mobile.call.PhoneCallManager
 import com.homebell.mobile.databinding.ActivityMainBinding
+import com.homebell.mobile.service.SignalingService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -70,22 +67,24 @@ class MainActivity : AppCompatActivity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var binding: ActivityMainBinding
     private lateinit var signalingClient: SignalingClient
-    private lateinit var stateMachine: CallStateMachine
     private lateinit var cameraExecutor: ExecutorService
     private var cameraProvider: ProcessCameraProvider? = null
     private var localCameraAvailable: Boolean = false
-    private var jumpedToCallScreen: Boolean = false
     private var signalingUrl: String? = null
     private var healthJob: kotlinx.coroutines.Job? = null
     /** 呼叫前“确认/唤起 TV 界面”的流程进行中，避免重复点击 */
     private var wakeInProgress: Boolean = false
 
     companion object {
-        private val REQUIRED_PERMS = arrayOf(
-            Manifest.permission.INTERNET,
-            Manifest.permission.ACCESS_NETWORK_STATE,
-            Manifest.permission.RECORD_AUDIO
-        )
+        private val REQUIRED_PERMS = buildList {
+            add(Manifest.permission.INTERNET)
+            add(Manifest.permission.ACCESS_NETWORK_STATE)
+            add(Manifest.permission.RECORD_AUDIO)
+            // 来电全屏通知需要（Android 13+），否则后台来电只能静默进通知栏
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }.toTypedArray()
         private val CAMERA_PERM = Manifest.permission.CAMERA
     }
 
@@ -125,7 +124,6 @@ class MainActivity : AppCompatActivity() {
             finish()
         }
 
-        stateMachine = CallStateMachine()
         cameraExecutor = Executors.newSingleThreadExecutor()
 
         // HANGUP 按钮初始化
@@ -133,6 +131,13 @@ class MainActivity : AppCompatActivity() {
 
         // 权限 + 摄像头探测
         requestNecessaryPermissionsAndCamera()
+
+        // 呼叫逻辑统一由 PhoneCallManager 承担（进程内单例，与保活服务共享）
+        PhoneCallManager.attach(this)
+        // 后台保活：常驻前台服务，保证 TV 能从后台呼叫到手机
+        if (AppSettings.isKeepAliveEnabled(this)) {
+            SignalingService.start(this)
+        }
     }
 
     /**
@@ -205,12 +210,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun startSignaling() {
         // 用 AppSettings 里的 URL（可能是用户自定义的）
+        // ⚠️ 必须与 PhoneCallManager / SignalingService 共用进程内单例，
+        // 否则多条 WebSocket 会互相干扰连接状态。
         val url = AppSettings.getSignalingUrl(this)
         signalingUrl = url
-        signalingClient = SignalingClient(
+        signalingClient = SignalingClient.getOrCreate(
             deviceId = FeatureFlags.DEVICE_ID_PHONE,
-            url = url,
-            scope = scope
+            url = url
         )
 
         scope.launch {
@@ -226,39 +232,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // 观察来话消息 → 状态机
+        // 观察通话状态（状态机归 PhoneCallManager — 媒体启动与界面跳转也在它内部完成）
         scope.launch {
-            signalingClient.incomingMessages.collect { msg ->
-                Log.d(tag, "Incoming: ${msg.toShortLog()}")
-                when (msg.type) {
-                    MessageType.RING -> stateMachine.onEvent(CallEvent.IncomingRing)
-                    MessageType.ACCEPT -> stateMachine.onEvent(CallEvent.IncomingAccept)
-                    MessageType.REJECT -> stateMachine.onEvent(CallEvent.IncomingReject)
-                    MessageType.HANGUP -> stateMachine.onEvent(CallEvent.IncomingHangup)
-                    MessageType.MEDIA_TRANSPORT_CONFIG -> {
-                        Log.i(tag, "SFU transport 参数下发: role=${msg.payload["role"]}")
-                        // TODO: 初始化 mediasoup ProducerTransport（方案 1 SFU 媒体协商）
-                    }
-                    else -> { /* REGISTER/HEARTBEAT/SDP/ICE 后续处理 */ }
-                }
-            }
-        }
-
-        // 观察通话状态
-        scope.launch {
-            stateMachine.state.collect { state ->
+            PhoneCallManager.state.collect { state ->
                 runOnUiThread { updateCallStateUI(state) }
-            }
-        }
-
-        // 挂断事件（本端主动 / 对端 HANGUP）→ 释放媒体 + 状态机回 IDLE
-        scope.launch {
-            SignalingClient.hangupSignal.collect {
-                CallMediaSession.stop()
-                stateMachine.onEvent(CallEvent.IncomingHangup)
-                if (stateMachine.state.value == CallState.HANGING_UP) {
-                    stateMachine.onEvent(CallEvent.Hangup)
-                }
             }
         }
 
@@ -280,7 +257,7 @@ class MainActivity : AppCompatActivity() {
 
         // Call TV 按钮 —— 先确认 TV 界面在前台，不在则通过后端 ADB 唤起，再发起呼叫
         binding.callButton.setOnClickListener {
-            if (stateMachine.state.value != CallState.IDLE || wakeInProgress) return@setOnClickListener
+            if (PhoneCallManager.state.value != CallState.IDLE || wakeInProgress) return@setOnClickListener
             wakeInProgress = true
             binding.callButton.isEnabled = false
             val ctx = this
@@ -317,15 +294,7 @@ class MainActivity : AppCompatActivity() {
 
                 wakeInProgress = false
                 binding.callButton.isEnabled = true
-                if (stateMachine.state.value == CallState.IDLE) {
-                    stateMachine.onEvent(CallEvent.Call)
-                    signalingClient.send(SignalingMessage(
-                        type = MessageType.CALL,
-                        from = FeatureFlags.DEVICE_ID_PHONE,
-                        to = FeatureFlags.DEVICE_ID_TV
-                    ))
-                    Log.i(tag, "CALL sent")
-                }
+                PhoneCallManager.startOutgoingCall()
             }
         }
     }
@@ -344,70 +313,50 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateCallStateUI(state: CallState) {
-        if (state == CallState.IDLE) jumpedToCallScreen = false
-        val (callText, callBtnVisible, hangupBtnVisible, showRinging) = when (state) {
-            CallState.IDLE -> Quad(getString(R.string.status_call_idle), true, false, false)
+        // 主叫/被叫都可能在 RINGING/CALLING/CONNECTED — 媒体与界面由 PhoneCallManager 调度
+        val (callText, callBtnVisible, hangupBtnVisible, showRinging, ringingLabel) = when (state) {
+            CallState.IDLE -> Quint(getString(R.string.status_call_idle), true, false, false, "")
             // 呼叫中（未接通）也显示挂断按钮，允许主动取消
-            CallState.CALLING -> Quad(getString(R.string.status_call_calling), false, true, true)
-            CallState.CONNECTED -> Quad(getString(R.string.status_call_connected), false, true, false)
-            else -> Quad("…", false, false, false)
+            CallState.CALLING -> Quint(getString(R.string.status_call_calling), false, true, true, "正在呼叫 TV…")
+            CallState.RINGING -> Quint("来电…", false, false, true, "TV 正在呼叫你…")
+            CallState.CONNECTED -> Quint(getString(R.string.status_call_connected), false, true, false, "")
+            else -> Quint("…", false, false, false, "")
         }
         binding.callStateText.text = callText
         binding.callButton.visibility = if (callBtnVisible) android.view.View.VISIBLE else android.view.View.GONE
         binding.hangupButton.visibility = if (hangupBtnVisible) android.view.View.VISIBLE else android.view.View.GONE
         binding.ringingText.visibility = if (showRinging) android.view.View.VISIBLE else android.view.View.GONE
+        if (showRinging) binding.ringingText.text = ringingLabel
 
-        // CALLING → CONNECTED：启动真实 WebRTC 媒体（本端采集上行）并跳通话界面
-        if (state == CallState.CONNECTED && !jumpedToCallScreen) {
-            jumpedToCallScreen = true
-
-            // 先释放 CameraX 对相机的占用，WebRTC 才能启动 Camera2 采集
-            cameraProvider?.unbindAll()
-            cameraProvider = null
-
-            val client = SignalingClient.active
-            if (client != null) {
-                CallMediaSession.start(
-                    context = applicationContext,
-                    signaling = client,
-                    from = FeatureFlags.DEVICE_ID_PHONE,
-                    to = FeatureFlags.DEVICE_ID_TV,
-                    caller = true
-                )
-            } else {
-                Log.w(tag, "媒体会话未启动 — SignalingClient 不在线")
+        if (state == CallState.CONNECTED || state == CallState.IDLE) {
+            // 通话页会解绑 CameraX，回到首页/通话开始时释放本端相机占用
+            if (state == CallState.CONNECTED) {
+                cameraProvider?.unbindAll()
+                cameraProvider = null
             }
-
-            com.homebell.mobile.ui.CallScreen.start(
-                activity = this,
-                localCamera = localCameraAvailable,
-                remoteCamera = true,
-                peerName = "TV"
-            )
         }
     }
 
-    /** HANGUP 按钮（独立按钮 — CONNECTED 态点击挂断） */
+    /** HANGUP 按钮（独立按钮 — CONNECTED/CALLING 态点击挂断或取消） */
     private fun setupHangupButton() {
         binding.hangupButton.setOnClickListener {
-            signalingClient.requestHangup(
-                FeatureFlags.DEVICE_ID_PHONE,
-                FeatureFlags.DEVICE_ID_TV
-            )
+            PhoneCallManager.hangup()
         }
     }
 
-    /** 4-tuple helper — 避免写 data class。 */
-    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+    /** 5-tuple helper — 避免写 data class。 */
+    private data class Quint<A, B, C, D, E>(
+        val a: A, val b: B, val c: C, val d: D, val e: E
+    )
 
     override fun onResume() {
         super.onResume()
-        // 设置页改了信令地址 → 回到首页立即重连
+        // 设置页改了信令地址 → 回到首页立即重连（getOrCreate 会关闭旧连接并重建，
+        // PhoneCallManager 内部同步重绑）
         if (::signalingClient.isInitialized && AppSettings.getSignalingUrl(this) != signalingUrl) {
-            signalingClient.close()
-            jumpedToCallScreen = false
             startSignaling()
         }
+        PhoneCallManager.attach(this)
         // 通话页会解绑 CameraX，回到首页重新恢复预览
         if (AppSettings.isCameraAllowed(this) &&
             hasCameraHardware() &&
@@ -455,9 +404,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        CallMediaSession.stop()
+        // 不关闭共享信令连接、不释放媒体会话 — 它们由 PhoneCallManager / 保活服务持有，
+        // 保证 Activity 销毁后仍能收到 TV 来电、通话不被打断。
         cameraExecutor.shutdown()
         cameraProvider?.unbindAll()
-        signalingClient.close()
     }
 }

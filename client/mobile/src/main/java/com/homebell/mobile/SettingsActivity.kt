@@ -56,6 +56,7 @@ class SettingsActivity : AppCompatActivity() {
         binding.apiTokenEdit.setText(AppSettings.getApiToken(this))
         binding.mediaBridgeSwitch.isChecked = AppSettings.isMediaBridgeEnabled(this)
         binding.cameraSwitch.isChecked = AppSettings.isCameraAllowed(this)
+        binding.keepAliveSwitch.isChecked = AppSettings.isKeepAliveEnabled(this)
         binding.deviceIdText.text = if (FeatureFlags.DEVICE_ID_PHONE == "phone")
             getString(R.string.card_device_id_phone) else FeatureFlags.DEVICE_ID_PHONE
 
@@ -79,6 +80,41 @@ class SettingsActivity : AppCompatActivity() {
         }
         binding.cameraSwitch.setOnCheckedChangeListener { _, checked ->
             AppSettings.setCameraAllowed(this, checked)
+        }
+        binding.keepAliveSwitch.setOnCheckedChangeListener { _, checked ->
+            AppSettings.setKeepAliveEnabled(this, checked)
+            if (checked) {
+                com.homebell.mobile.service.SignalingService.start(this)
+            } else {
+                com.homebell.mobile.service.SignalingService.stop(this)
+            }
+        }
+
+        // 忽略电池优化 — 跳转系统设置（部分 ROM 直接弹本 App 白名单对话框）
+        binding.batteryRow.setOnClickListener {
+            try {
+                val pm = getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M &&
+                    !pm.isIgnoringBatteryOptimizations(packageName)
+                ) {
+                    @Suppress("BatteryLife")
+                    startActivity(
+                        Intent(
+                            android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            android.net.Uri.parse("package:$packageName")
+                        )
+                    )
+                } else {
+                    startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                }
+            } catch (t: Throwable) {
+                // 个别 ROM 不支持定向请求 → 退回电池优化总列表
+                try {
+                    startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                } catch (_: Throwable) {
+                    Toast.makeText(this, "无法打开电池优化设置", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
 
         // 测试连接

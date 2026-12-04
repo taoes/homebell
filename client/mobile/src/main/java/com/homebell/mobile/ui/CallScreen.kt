@@ -14,6 +14,7 @@ import androidx.lifecycle.lifecycleScope
 import com.homebell.core.config.FeatureFlags
 import com.homebell.core.signaling.SignalingClient
 import com.homebell.core.webrtc.CallMediaSession
+import com.homebell.mobile.R
 import com.homebell.mobile.databinding.ActivityCallScreenBinding
 import kotlinx.coroutines.launch
 import org.webrtc.RendererCommon
@@ -111,6 +112,15 @@ class CallScreen : AppCompatActivity() {
             }
         }
 
+        // 免提（扬声器/听筒）切换
+        updateSpeakerButton(CallMediaSession.speakerphoneOn.value)
+        binding.speakerButton.setOnClickListener {
+            CallMediaSession.setSpeakerphoneEnabled(!CallMediaSession.speakerphoneOn.value)
+        }
+        lifecycleScope.launch {
+            CallMediaSession.speakerphoneOn.collect { updateSpeakerButton(it) }
+        }
+
         // 对端挂断 / 本端其他入口挂断 → 关闭通话界面
         lifecycleScope.launch {
             SignalingClient.hangupSignal.collect {
@@ -158,6 +168,14 @@ class CallScreen : AppCompatActivity() {
      * 无摄像头兼容：占位 View VISIBLE 时 SurfaceView GONE。
      * 纯音频通话不受影响 — 信令 + audio track 正常走。
      */
+    /** 免提按钮状态：开启=扬声器图标高亮，关闭=听筒（静音扬声器）图标。 */
+    private fun updateSpeakerButton(on: Boolean) {
+        binding.speakerButton.setImageResource(
+            if (on) R.drawable.ic_speaker_on else R.drawable.ic_speaker_off
+        )
+        binding.speakerButton.alpha = if (on) 1.0f else 0.6f
+    }
+
     private fun applyCameraAvailability(localOk: Boolean, remoteOk: Boolean) {
         // 本地
         if (localOk) {

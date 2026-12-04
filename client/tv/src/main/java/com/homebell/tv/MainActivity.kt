@@ -22,6 +22,7 @@ import com.homebell.core.signaling.SignalingMessage
 import com.homebell.core.state.CallEvent
 import com.homebell.core.state.CallState
 import com.homebell.core.state.CallStateMachine
+import com.homebell.core.tv.PhoneRemoteClient
 import com.homebell.core.webrtc.CallMediaSession
 import com.homebell.tv.camera.UvcCameraSource
 import com.homebell.tv.databinding.ActivityMainBinding
@@ -32,6 +33,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * HomeBell TV — MainActivity
@@ -68,6 +70,11 @@ class MainActivity : AppCompatActivity() {
     private var uvcPreviewBound = false
     private var signalingUrl: String? = null
     private var healthJob: kotlinx.coroutines.Job? = null
+    /** true = 本次通话由 TV 发起（主叫，本端发 SDP_OFFER） */
+    private var tvIsCaller = false
+    /** 主叫接通后只跳一次通话界面 */
+    private var callerJumped = false
+    private var callTimeoutJob: kotlinx.coroutines.Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -87,8 +94,12 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
 
-        // 来电弹窗按钮（D-Pad 聚焦 OK 触发）
-
+        // 呼叫手机（TV 主叫）+ 呼叫中取消
+        binding.callPhoneButton.setOnClickListener { onCallPhone() }
+        binding.hangupButton.setOnClickListener {
+            // CALLING 态 = 取消呼叫；其它状态兜底挂断
+            signalingClient.requestHangup(FeatureFlags.DEVICE_ID_TV, FeatureFlags.DEVICE_ID_PHONE)
+        }
 
         // 悬浮窗权限（后台来电拉起界面的关键）
         ensureOverlayPermission()
@@ -101,6 +112,9 @@ class MainActivity : AppCompatActivity() {
 
         // 开始信令
         startSignaling()
+
+        // 手机在线状态
+        refreshPhoneStatus()
     }
 
     private val mediaPermissionLauncher = registerForActivityResult(
@@ -189,13 +203,19 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     when (msg.type) {
                         MessageType.RING -> {
+                            tvIsCaller = false
                             stateMachine.onEvent(CallEvent.IncomingRing)
                             bringToFrontForIncomingCall()
                             // 电视端免接听确认：收到来电直接接通
                             onAccept()
                         }
                         MessageType.ACCEPT -> stateMachine.onEvent(CallEvent.IncomingAccept)
-                        MessageType.REJECT -> stateMachine.onEvent(CallEvent.IncomingReject)
+                        MessageType.REJECT -> {
+                            if (tvIsCaller) {
+                                Toast.makeText(this@MainActivity, "手机拒绝了通话", Toast.LENGTH_SHORT).show()
+                            }
+                            stateMachine.onEvent(CallEvent.IncomingReject)
+                        }
                         MessageType.HANGUP -> stateMachine.onEvent(CallEvent.IncomingHangup)
                         MessageType.MEDIA_TRANSPORT_CONFIG -> {
                             Log.i(tag, "SFU transport 参数下发: role=${msg.payload["role"]}")
@@ -235,6 +255,99 @@ class MainActivity : AppCompatActivity() {
                     Log.i(tag, "健康检查：连接未建立，尝试重连")
                     signalingClient.connect()
                 }
+            }
+        }
+    }
+
+    /**
+     * TV 主叫：向手机发起通话。
+     * 后端 /api/phone/state 可查在线状态（不可达时仍尝试呼叫，由超时兜底）。
+     */
+    private fun onCallPhone() {
+        if (stateMachine.state.value != CallState.IDLE) return
+        binding.callPhoneButton.isEnabled = false
+        scope.launch {
+            val isOnline = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                PhoneRemoteClient.online(this@MainActivity)
+            }
+            binding.callPhoneButton.isEnabled = true
+            if (isOnline == false) {
+                Toast.makeText(
+                    this@MainActivity,
+                    "手机不在线 — 请确认手机端 HomeBell 正在后台运行",
+                    Toast.LENGTH_LONG
+                ).show()
+                return@launch
+            }
+            tvIsCaller = true
+            callerJumped = false
+            stateMachine.onEvent(CallEvent.Call)
+            signalingClient.send(SignalingMessage(
+                type = MessageType.CALL,
+                from = FeatureFlags.DEVICE_ID_TV,
+                to = FeatureFlags.DEVICE_ID_PHONE
+            ))
+            Log.i(tag, "CALL → phone 已发送")
+            startCallTimeout()
+        }
+    }
+
+    /** 主叫 30 秒未接通 → 自动取消。 */
+    private fun startCallTimeout() {
+        callTimeoutJob?.cancel()
+        callTimeoutJob = scope.launch {
+            delay(30_000)
+            if (stateMachine.state.value == CallState.CALLING) {
+                Log.i(tag, "呼叫手机超时未接听")
+                Toast.makeText(this@MainActivity, "手机未接听", Toast.LENGTH_SHORT).show()
+                signalingClient.requestHangup(
+                    FeatureFlags.DEVICE_ID_TV,
+                    FeatureFlags.DEVICE_ID_PHONE
+                )
+            }
+        }
+    }
+
+    /** 主叫收到 ACCEPT → 启动媒体（本端发 Offer）并进入通话界面。 */
+    private fun startCallerMedia() {
+        callerJumped = true
+        callTimeoutJob?.cancel()
+        callTimeoutJob = null
+
+        val uvc = UvcCameraSource.get(this)
+        if (uvc.hasDevice()) {
+            CallMediaSession.setExternalVideoCapturer(uvc.createVideoCapturer())
+            uvc.open()
+            Log.i(tag, "主叫通话使用 USB UVC 摄像头作为本端视频源")
+        }
+
+        CallMediaSession.start(
+            context = applicationContext,
+            signaling = signalingClient,
+            from = FeatureFlags.DEVICE_ID_TV,
+            to = FeatureFlags.DEVICE_ID_PHONE,
+            caller = true
+        )
+
+        CallActivity.start(
+            activity = this,
+            remoteCamera = true,
+            localCamera = localCameraAvailable,
+            peerName = "手机"
+        )
+    }
+
+    /** 查询并展示手机端在线状态。 */
+    private fun refreshPhoneStatus() {
+        binding.phoneStatusText.text = "手机 · 获取中…"
+        scope.launch {
+            val on = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                PhoneRemoteClient.online(this@MainActivity)
+            }
+            binding.phoneStatusText.text = when (on) {
+                true -> getString(R.string.tv_phone_online)
+                false -> getString(R.string.tv_phone_offline)
+                else -> "手机 · 后端不可达"
             }
         }
     }
@@ -333,11 +446,30 @@ class MainActivity : AppCompatActivity() {
     private fun updateCallStateUI(state: CallState) {
         val text = when (state) {
             CallState.IDLE -> getString(R.string.tv_status_idle)
-            CallState.CALLING -> getString(R.string.tv_status_calling)
+            CallState.CALLING -> getString(R.string.tv_calling_phone)
             CallState.CONNECTED -> getString(R.string.tv_status_connected)
+            CallState.RINGING -> getString(R.string.tv_status_calling)
             else -> "…"
         }
         binding.callStateText.text = text
+
+        // 呼叫按钮仅空闲可见；呼叫中显示「取消」（复用 hangupButton）
+        binding.callPhoneButton.visibility =
+            if (state == CallState.IDLE) android.view.View.VISIBLE else android.view.View.GONE
+        binding.hangupButton.visibility =
+            if (state == CallState.CALLING) android.view.View.VISIBLE else android.view.View.GONE
+
+        if (state == CallState.IDLE) {
+            tvIsCaller = false
+            callerJumped = false
+            callTimeoutJob?.cancel()
+            callTimeoutJob = null
+            refreshPhoneStatus()
+        }
+        // 主叫：收到手机 ACCEPT 进入 CONNECTED → 启动媒体并跳通话界面
+        if (state == CallState.CONNECTED && tvIsCaller && !callerJumped) {
+            startCallerMedia()
+        }
     }
 
     override fun onResume() {
@@ -349,6 +481,8 @@ class MainActivity : AppCompatActivity() {
             signalingClient.close()
             startSignaling()
         }
+        // 回到首页刷新一次手机在线状态
+        refreshPhoneStatus()
     }
 
     override fun onDestroy() {

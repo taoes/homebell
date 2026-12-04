@@ -204,6 +204,16 @@
         app:layout_constraintEnd_toEndOf="parent">
 
         <ImageButton
+            android:id="@+id/speakerButton"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:layout_marginEnd="40dp"
+            android:background="@drawable/bg_call_action"
+            android:contentDescription="免提"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_speaker_on" />
+
+        <ImageButton
             android:id="@+id/switchCameraButton"
             android:layout_width="56dp"
             android:layout_height="56dp"

@@ -38,6 +38,7 @@ object AppSettings {
     const val KEY_DEVICE_ID_OVERRIDE = "device_id_override"   // 空 = 用 BuildConfig 里的默认
     const val KEY_CAMERA_ENABLED = "camera_enabled"           // false = 不用摄像头（只语音）
     const val KEY_API_TOKEN = "api_token"                     // 后端接口鉴权 Token（密码）
+    const val KEY_KEEP_ALIVE_ENABLED = "keep_alive_enabled"   // 手机端后台保活（常驻前台服务）
 
     // ==================== StateFlow（UI 观察） ====================
     // 每个设置项独立 StateFlow — 哪个变了 UI 只更新对应区域
@@ -103,6 +104,15 @@ object AppSettings {
 
     fun setApiToken(context: Context, token: String) {
         prefs(context).edit().putString(KEY_API_TOKEN, token.trim()).apply()
+    }
+
+    // ==================== 后台保活（手机端） ====================
+    fun isKeepAliveEnabled(context: Context): Boolean {
+        return prefs(context).getBoolean(KEY_KEEP_ALIVE_ENABLED, true)
+    }
+
+    fun setKeepAliveEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_KEEP_ALIVE_ENABLED, enabled).apply()
     }
 
     // ==================== Coturn endpoint URL ====================

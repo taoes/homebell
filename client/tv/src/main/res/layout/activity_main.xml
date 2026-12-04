@@ -110,6 +110,34 @@
             android:text="@string/tv_waiting_hint"
             android:textColor="@color/tv_text_secondary"
             android:textSize="15sp" />
+
+        <!-- 呼叫手机（TV 主动发起通话） -->
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="32dp"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <ImageButton
+                android:id="@+id/callPhoneButton"
+                android:layout_width="72dp"
+                android:layout_height="72dp"
+                android:background="@drawable/bg_tv_circle_green"
+                android:contentDescription="@string/tv_call_phone"
+                android:focusable="true"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_call"
+                app:tint="#FFFFFF" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="@string/tv_call_phone"
+                android:textColor="@color/tv_text_secondary"
+                android:textSize="14sp" />
+        </LinearLayout>
     </LinearLayout>
 
     <!-- 底部状态行 -->
@@ -165,6 +193,20 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="@string/tv_camera_not_detected"
+            android:textColor="@color/tv_text_hint"
+            android:textSize="12sp" />
+
+        <View
+            android:layout_width="1dp"
+            android:layout_height="10dp"
+            android:layout_marginHorizontal="12dp"
+            android:background="@color/tv_divider" />
+
+        <TextView
+            android:id="@+id/phoneStatusText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/tv_phone_status_unknown"
             android:textColor="@color/tv_text_hint"
             android:textSize="12sp" />
     </LinearLayout>

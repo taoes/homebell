@@ -3,6 +3,10 @@ package com.homebell.core.webrtc
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -111,6 +115,95 @@ object CallMediaSession {
     private val _remoteVideoAvailable = MutableStateFlow(false)
     val remoteVideoAvailable: StateFlow<Boolean> = _remoteVideoAvailable.asStateFlow()
 
+    // ==================== 音频路由（免提 / 听筒） ====================
+
+    private var audioManager: AudioManager? = null
+    private var savedAudioMode = AudioManager.MODE_NORMAL
+    private var savedSpeakerOn = false
+    private var focusRequest: Any? = null   // AudioFocusRequest (API 26+)
+
+    /** 免提（扬声器外放）状态 — 手机端通话界面观察此流更新按钮高亮。 */
+    private val _speakerphoneOn = MutableStateFlow(true)
+    val speakerphoneOn: StateFlow<Boolean> = _speakerphoneOn.asStateFlow()
+
+    /**
+     * 切换免提。true = 扬声器外放，false = 听筒。
+     * 仅在通话进行中（startAudioRoute 之后）生效。
+     */
+    fun setSpeakerphoneEnabled(enabled: Boolean) {
+        _speakerphoneOn.value = enabled
+        try {
+            audioManager?.setSpeakerphoneOn(enabled)
+            Log.i(TAG, "音频路由 → ${if (enabled) "免提(扬声器)" else "听筒"}")
+        } catch (e: Throwable) {
+            Log.w(TAG, "setSpeakerphoneOn 失败: ${e.message}")
+        }
+    }
+
+    /**
+     * 通话音频路由初始化：
+     *   1. MODE_IN_COMMUNICATION — 进入通话模式，音频走通话链路（回声消除生效的前提）
+     *   2. 申请通话音频焦点 — 压低媒体音量，保证对方声音清晰
+     *   3. 默认免提（视频通话惯例），可由 setSpeakerphoneEnabled 切换
+     */
+    private fun startAudioRoute(ctx: Context) {
+        try {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            audioManager = am
+            savedAudioMode = am.mode
+            savedSpeakerOn = am.isSpeakerphoneOn
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(attrs)
+                    .setWillPauseWhenDucked(false)
+                    .setOnAudioFocusChangeListener { change ->
+                        Log.d(TAG, "音频焦点变化: $change")
+                    }
+                    .build()
+                am.requestAudioFocus(req)
+                focusRequest = req
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(
+                    null,
+                    AudioManager.STREAM_VOICE_CALL,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                )
+            }
+
+            am.setSpeakerphoneOn(_speakerphoneOn.value)
+            Log.i(TAG, "音频路由已就绪 mode=IN_COMMUNICATION speaker=${_speakerphoneOn.value}")
+        } catch (e: Throwable) {
+            Log.w(TAG, "startAudioRoute 失败（不影响通话）: ${e.message}")
+        }
+    }
+
+    /** 释放音频路由：放弃焦点、恢复通话前的模式与扬声器状态。 */
+    private fun stopAudioRoute() {
+        val am = audioManager ?: return
+        audioManager = null
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                (focusRequest as? AudioFocusRequest)?.let { am.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(null)
+            }
+            focusRequest = null
+            am.setSpeakerphoneOn(savedSpeakerOn)
+            am.mode = savedAudioMode
+            Log.i(TAG, "音频路由已释放")
+        } catch (e: Throwable) {
+            Log.w(TAG, "stopAudioRoute 失败: ${e.message}")
+        }
+    }
+
     /**
      * 渲染器必须用这个 EGL Context 初始化（共享上下文）。
      * WebRTC 的视频帧是纹理帧，独立 EGL 上下文采样会得到全黑。
@@ -158,6 +251,7 @@ object CallMediaSession {
 
             // 两端都尝试采集：手机发视频+音频；TV 有麦克风就发音频（有内置摄像头则发视频）
             attachLocalMedia()
+            appContext?.let { startAudioRoute(it) }
             if (caller) createOffer()
 
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also { s ->
@@ -181,6 +275,8 @@ object CallMediaSession {
         scope = null
 
         val cleanup = Runnable {
+            stopAudioRoute()
+            _speakerphoneOn.value = true   // 下次通话默认免提
             try { localRenderer?.let { localVideoTrack?.removeSink(it) } } catch (_: Throwable) {}
             try { remoteRenderer?.let { remoteVideoTrack?.removeSink(it) } } catch (_: Throwable) {}
             localRenderer = null
