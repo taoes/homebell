@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- TV Accept 按钮默认聚焦态（遥控器 D-Pad 默认落在接听按钮） -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:startColor="#2A3A20"
+        android:endColor="#3A4A30"
+        android:angle="135"/>
+    <corners android:radius="20dp" />
+    <stroke android:width="4dp" android:color="#4DB863" />
+</shape>

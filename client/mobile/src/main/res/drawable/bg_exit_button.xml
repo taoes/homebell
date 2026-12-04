@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Mobile 退出按钮 — 白色圆 + 半透描边 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <solid android:color="#FFFFFF33" />
+    <stroke android:width="2dp" android:color="#FFFFFF88" />
+    <corners android:radius="20dp"/>
+    <size android:width="72dp" android:height="72dp"/>
+</shape>

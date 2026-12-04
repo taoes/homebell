@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- TV 次要按钮：深色描边；遥控器聚焦时白描边 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <shape android:shape="rectangle">
+            <solid android:color="#333333" />
+            <corners android:radius="10dp" />
+            <stroke android:width="2dp" android:color="#FFFFFF" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/tv_card" />
+            <corners android:radius="10dp" />
+            <stroke android:width="1dp" android:color="@color/tv_card_border" />
+        </shape>
+    </item>
+</selector>

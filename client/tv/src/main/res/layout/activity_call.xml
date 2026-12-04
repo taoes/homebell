@@ -1,0 +1,222 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  HomeBell TV — 通话中界面（微信视频通话风格）
+  远程全屏 + 本地右下小窗 + 顶部渐隐信息 + 底部红色挂断
+  遥控器 OK → toggleFullscreen（逻辑不变）
+-->
+<androidx.constraintlayout.widget.ConstraintLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/tv_bg">
+
+    <!-- 远程视频（WebRTC 渲染，全屏） -->
+    <com.homebell.core.webrtc.TextureViewRenderer
+        android:id="@+id/remoteSurface"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent" />
+
+    <!-- 远程无摄像头占位 -->
+    <FrameLayout
+        android:id="@+id/remoteNoCameraPlaceholder"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="@color/tv_surface"
+        android:visibility="gone"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <FrameLayout
+                android:layout_width="140dp"
+                android:layout_height="140dp"
+                android:background="@drawable/bg_tv_avatar">
+
+                <ImageView
+                    android:layout_width="60dp"
+                    android:layout_height="60dp"
+                    android:layout_gravity="center"
+                    android:contentDescription="摄像头关闭"
+                    android:src="@drawable/ic_videocam"
+                    app:tint="@color/tv_text_secondary" />
+            </FrameLayout>
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:text="对方未开启摄像头"
+                android:textColor="@color/tv_text_tertiary"
+                android:textSize="22sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="语音通话进行中"
+                android:textColor="@color/tv_text_hint"
+                android:textSize="15sp" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <!-- 远程 focusable 层 -->
+    <View
+        android:id="@+id/remoteFocusable"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="@android:color/transparent"
+        android:clickable="true"
+        android:contentDescription="按 OK 切换远程全屏"
+        android:focusable="true"
+        android:nextFocusDown="@id/hangupButton"
+        android:nextFocusRight="@id/localFocusable"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent" />
+
+    <!-- 本地小窗（悬浮在远端全屏画面之上） -->
+    <SurfaceView
+        android:id="@+id/localSurface"
+        android:layout_width="320dp"
+        android:layout_height="240dp"
+        android:layout_margin="32dp"
+        android:background="@color/tv_surface"
+        android:elevation="8dp"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintEnd_toEndOf="parent" />
+
+    <FrameLayout
+        android:id="@+id/localNoCameraPlaceholder"
+        android:layout_width="320dp"
+        android:layout_height="240dp"
+        android:layout_margin="32dp"
+        android:background="@drawable/bg_tv_pip_card"
+        android:elevation="8dp"
+        android:visibility="gone"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintEnd_toEndOf="parent">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <ImageView
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:contentDescription="无摄像头"
+                android:src="@drawable/ic_videocam"
+                app:tint="@color/tv_text_hint" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="本地无摄像头"
+                android:textColor="@color/tv_text_secondary"
+                android:textSize="14sp" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <View
+        android:id="@+id/localFocusable"
+        android:layout_width="320dp"
+        android:layout_height="240dp"
+        android:layout_margin="32dp"
+        android:background="@android:color/transparent"
+        android:clickable="true"
+        android:contentDescription="按 OK 切换本地全屏"
+        android:focusable="true"
+        android:nextFocusDown="@id/hangupButton"
+        android:nextFocusLeft="@id/remoteFocusable"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintEnd_toEndOf="parent" />
+
+    <!-- 顶部信息 -->
+    <LinearLayout
+        android:id="@+id/topBar"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:background="@drawable/bg_tv_call_top_fade"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:paddingTop="32dp"
+        android:paddingBottom="48dp"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent">
+
+        <TextView
+            android:id="@+id/callStateLabel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="与手机通话中"
+            android:textColor="@color/tv_text_primary"
+            android:textSize="24sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/callDuration"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="00:00"
+            android:textColor="@color/tv_text_tertiary"
+            android:textSize="15sp" />
+    </LinearLayout>
+
+    <!-- 底部挂断（悬浮在视频之上） -->
+    <LinearLayout
+        android:id="@+id/callControlBar"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:background="@drawable/bg_tv_call_bottom_fade"
+        android:elevation="8dp"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:paddingTop="20dp"
+        android:paddingBottom="20dp"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent">
+
+        <ImageButton
+            android:id="@+id/hangupButton"
+            android:layout_width="88dp"
+            android:layout_height="88dp"
+            android:background="@drawable/bg_tv_circle_red"
+            android:contentDescription="@string/tv_hangup_button"
+            android:focusable="true"
+            android:nextFocusUp="@id/remoteFocusable"
+            android:nextFocusLeft="@id/localFocusable"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_call_end"
+            app:tint="#FFFFFF" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/tv_hangup_button"
+            android:textColor="@color/tv_text_secondary"
+            android:textSize="14sp" />
+    </LinearLayout>
+
+</androidx.constraintlayout.widget.ConstraintLayout>

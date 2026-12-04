@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 原来：#FF6B35 橙底 + 橙 press 态 → 太扎眼 -->
+<!-- 现在：白底 + 细橙描边 + 文字仍用橙色（文字即"主色"） -->
+<!-- press 态：背景微橙，边框加粗一点（用 selector 更好，但保持文件名兼容） -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_pressed="true">
+        <shape android:shape="rectangle">
+            <solid android:color="#FFF0EB" />
+            <corners android:radius="24dp" />
+            <stroke android:width="2dp" android:color="#FF6B35" />
+        </shape>
+    </item>
+    <item android:state_enabled="false">
+        <shape android:shape="rectangle">
+            <solid android:color="@android:color/transparent" />
+            <corners android:radius="24dp" />
+            <stroke android:width="1dp" android:color="#DDDDDD" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@android:color/white" />
+            <corners android:radius="24dp" />
+            <stroke android:width="1.5dp" android:color="#FF6B35" />
+        </shape>
+    </item>
+</selector>

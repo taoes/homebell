@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 原来：大块 #F8F9FA 背景 + 1dp divider 边框 → 太丑 -->
+<!-- 现在：透明底 + 极淡灰 0.5dp 细线（默认态不抢戏） -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@android:color/transparent" />
+    <corners android:radius="8dp" />
+    <stroke android:width="0.5dp" android:color="#E5E5E5" />
+</shape>

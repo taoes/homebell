@@ -1,0 +1,137 @@
+# =======================================================
+# HomeBell — docker-compose.yml
+# =======================================================
+# Services:
+#   backend    → Signaling server (SpringBoot, Java 21)
+#   mediasoup  → SFU half-relay (方案1下行转码, Node.js + mediasoup + ffmpeg)
+#   redis      → Device presence store (TTL auto-cleans)
+#   coturn     → STUN/TURN for ICE fallback (host network required)
+#
+# Usage:
+#   # 必填环境变量：TV_IP、TV_ADB_SERIAL（可选，默认 TV_IP:5555）、TURN_PASSWORD、API_TOKEN
+#   TV_IP=192.0.2.10 TURN_PASSWORD=*** API_TOKEN=*** ./run-compose.sh
+#
+#   # Without SFU (走纯 P2P 直连)
+#   HOMBELL_MEDIA_BRIDGE_ENABLED=false docker compose -f backend/docker-compose.yml up
+#
+#   # Check logs
+#   docker compose -f backend/docker-compose.yml logs -f backend
+#   docker compose -f backend/docker-compose.yml logs -f mediasoup
+#
+#   # Stop everything
+#   docker compose -f backend/docker-compose.yml down
+# =======================================================
+
+services:
+
+  # -------- SFU Mediasoup Sidecar (方案1 下行转码) --------
+  # ⚠️ 第一次启动要 npm install — Dockerfile 已预构建。
+  # 如果 mediasoup C++ addon 编译失败（Ubuntu/Node 版本不匹配），单独跑：
+  #   cd mediasoup && docker build -t homebell-mediasoup:local .
+  mediasoup:
+    build:
+      context: ./../mediasoup
+      dockerfile: Dockerfile
+    image: homebell-mediasoup:latest
+    container_name: homebell-mediasoup
+    restart: unless-stopped
+    # HTTP API + WebSocket + RTP (UDP)
+    ports:
+      - "3000:3000"
+      - "40000-40100:40000-40100/udp"
+    environment:
+      - NODE_ENV=production
+      - PUBLIC_IP=${PUBLIC_IP:-0.0.0.0}     # ← 公网或 LAN IP；Docker bridge 模式需要设真实 LAN IP
+      - FFMPEG_ENABLED=true                  # false = 跳过转码 pipe，直接 Producer→Consumer
+      - OUTPUT_BITRATE=600k
+      - OUTPUT_RESOLUTION=1280x720
+    networks:
+      - homebell-net
+    healthcheck:
+      test: ["CMD", "curl", "-s", "http://localhost:3000/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  # -------- Signaling Backend --------
+  backend:
+    build: ./backend
+    container_name: homebell-backend
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - SPRING_PROFILES_ACTIVE=prod
+      - SPRING_DATA_REDIS_HOST=redis
+      # TV IP / ADB 序列号 / 接口 Token —— 均由部署环境提供，不在仓库中写死
+      - HOMBELL_REVIVE_ENABLED=true
+      - HOMBELL_REVIVE_TV_IP=${TV_IP:?请设置 TV_IP}
+      - HOMBELL_TV_ADB_SERIAL=${TV_ADB_SERIAL:-}
+      - HOMBELL_API_TOKEN=${API_TOKEN:?请设置 API_TOKEN}
+      - HOMBELL_TURN_PASSWORD=${TURN_PASSWORD:?请设置 TURN_PASSWORD}
+      # Media Bridge (SFU) — 后端连 sidecar 的 HTTP API
+      - HOMBELL_MEDIA_BRIDGE_ENABLED=true
+      - HOMBELL_MEDIA_BRIDGE_MODE=sfu-half
+      - HOMBELL_MEDIA_BRIDGE_URL=http://mediasoup:3000
+      - HOMBELL_MEDIA_BRIDGE_WS_URL=ws://${PUBLIC_IP:-localhost}:3000/ws
+      # Coturn STUN/TURN
+      - HOMBELL_COTURN_STUN_URLS=stun:coturn.local:3478
+      - HOMBELL_COTURN_TURN_URLS=turn:coturn.local:3478?transport=udp
+    depends_on:
+      redis:
+        condition: service_healthy
+      coturn:
+        condition: service_started
+      mediasoup:
+        condition: service_started
+    networks:
+      - homebell-net
+    # Optional: host network mode if you need direct LAN access for ADB from inside container
+    # network_mode: host
+
+  # -------- Redis (device presence) --------
+  redis:
+    image: redis:7-alpine
+    container_name: homebell-redis
+    restart: unless-stopped
+    command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+    expose:
+      - "6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    networks:
+      - homebell-net
+
+  # -------- Coturn STUN/TURN (host network — required for ICE) --------
+  coturn:
+    image: coturn/coturn:latest
+    container_name: homebell-coturn
+    restart: unless-stopped
+    network_mode: host     # STUN/TURN MUST run on host network for proper candidate generation
+    command: >
+      -n --no-daemon
+      --listening-port=3478
+      --relay-ip=0.0.0.0
+      --listening-ip=0.0.0.0
+      --lt-cred-mech
+      --user=homebell:${TURN_PASSWORD:?请设置 TURN_PASSWORD}
+      --realm=homebell.local
+      --min-port=49152
+      --max-port=50000
+      --no-multicast-peers
+      --verbose
+    # Note: coturn.local DNS must be configured so Android clients can reach this.
+    # Options: local DNS resolver, /etc/hosts on client, or just use the server LAN IP directly.
+
+volumes:
+  redis-data:
+    name: homebell-redis-data
+
+networks:
+  homebell-net:
+    driver: bridge

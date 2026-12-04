@@ -1,0 +1,17 @@
+{
+  "name": "homebell-mediasoup-sidecar",
+  "version": "0.1.0",
+  "description": "SFU half-relay (方案1) — mediasoup + ffmpeg 下行转码",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "mediasoup": "^3.14.0",
+    "express": "^4.19.2",
+    "cors": "^2.8.5"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

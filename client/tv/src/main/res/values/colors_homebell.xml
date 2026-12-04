@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  HomeBell TV — 微信深色配色
+  深灰底 #141414 + 深色卡片 #2C2C2C + 微信绿 #07C160
+-->
+<resources>
+    <!-- 主色 / 状态 -->
+    <color name="tv_primary">#07C160</color>
+    <color name="tv_accent">#07C160</color>
+    <color name="tv_online">#07C160</color>
+    <color name="tv_offline">#FA5151</color>
+    <color name="tv_unknown">#FFB74D</color>
+
+    <!-- 背景 / 卡片 -->
+    <color name="tv_bg">#141414</color>
+    <color name="tv_bg_gradient_top">#141414</color>
+    <color name="tv_bg_gradient_mid">#141414</color>
+    <color name="tv_bg_gradient_bottom">#141414</color>
+    <color name="tv_card">#2C2C2C</color>
+    <color name="tv_card_pressed">#333333</color>
+    <color name="tv_card_border">#3A3A3A</color>
+    <color name="tv_divider">#2A2A2A</color>
+    <color name="tv_surface">#1C1C1C</color>
+
+    <!-- 文字 -->
+    <color name="tv_text_primary">#EDEDED</color>
+    <color name="tv_text_secondary">#888888</color>
+    <color name="tv_text_hint">#666666</color>
+    <color name="tv_text_tertiary">#999999</color>
+
+    <!-- 按钮 -->
+    <color name="tv_green">#07C160</color>
+    <color name="tv_green_pressed">#06AD56</color>
+    <color name="tv_red">#FA5151</color>
+    <color name="tv_red_pressed">#E14848</color>
+
+    <!-- 遥控器聚焦 -->
+    <color name="tv_focus_yellow">#FFFFFF</color>
+    <color name="tv_focus_green">#07C160</color>
+    <color name="tv_focus_pink">#FFFFFF</color>
+    <color name="tv_focus_blue">#FFFFFF</color>
+</resources>

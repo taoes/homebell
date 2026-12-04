@@ -1,0 +1,192 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  HomeBell TV — Android TV client (Xiaomi S65 compatible)
+  =================================================
+  KEY CONFIGURATIONS (annotated for clarity):
+
+  1. leanback theme → proper Android TV look (D-pad navigation)
+  2. Banner icon → TV home screen display
+  3. CATEGORY_LEANBACK_LAUNCHER → required for TV Launcher
+  4. SignalingService → foregroundServiceType="dataUse" (Android 14+ req)
+  5. ReviveBroadcastReceiver → exported=true (ADB can trigger it)
+  6. BootReceiver → exported=true (BOOT_COMPLETED needs it)
+  7. SYSTEM_ALERT_WINDOW → for debug OverlayService (opt-in only)
+  8. ⚠️ Xiaomi TV S65: Camera2 API does NOT expose USB UVC camera nodes.
+     → USB device must be discovered via UsbManager + USB_DEVICE_ATTACHED broadcast
+     → UVC permission requested on device connect
+  9. ⚠️ USB host feature declared (required on Xiaomi TV)
+  10. ⚠️ USB_DEVICE_ATTACHED intent-filter with class=14 (Video) filter
+      → auto-wake app when camera inserted
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- WebSocket + network detection -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+
+    <!-- Camera + mic (both USB and built-in) -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- WebRTC 音频播放/路由 -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+
+    <!-- ⚠️ USB host — REQUIRED on Xiaomi TV S65 for UVC camera access -->
+    <!-- Without this, UsbManager won't enumerate USB devices -->
+    <uses-feature android:name="android.hardware.usb.host" android:required="true" />
+    <uses-feature android:name="android.hardware.usb.accessory" android:required="false" />
+
+    <!-- WakeLock for ringing/call phases (NEVER held in idle) -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- Boot → auto-start SignalingService (BEST-EFFORT, OEMs may block) -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- Debug OverlayService (opt-in, needs manual grant via adb) -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <!-- WorkManager -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Android TV feature declaration -->
+    <uses-feature
+        android:name="android.hardware.type.tv"
+        android:required="true" />
+    <uses-feature
+        android:name="android.software.leanback"
+        android:required="true" />
+
+    <!-- USB device filter (auto-wake app when camera plugged in) -->
+    <!-- class=14 = Video; matches UVC devices (MJPEG/YUV webcams) -->
+
+    <!-- 后台收到来电时拉起接听界面（Android 10+ 需要悬浮窗权限豁免后台启动限制） -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <application
+        android:allowBackup="false"
+        android:usesCleartextTraffic="true"
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:banner="@drawable/app_banner"
+        android:theme="@style/Theme.HomeBell.TV"
+        android:supportsRtl="true">
+
+        <!-- ==================== ACTIVITIES ==================== -->
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:theme="@style/Theme.HomeBell.TV"
+            android:screenOrientation="landscape"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!-- ⚠️ USB camera auto-discovery intent filter -->
+            <!-- MATCH: any USB video class (class=14) device plugged in -->
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/usb_device_filter" />
+        </activity>
+
+        <!-- Incoming call dialog is an Activity (Leanback support — will upgrade later) -->
+        <activity
+            android:name=".ui.IncomingCallDialog"
+            android:exported="false"
+            android:theme="@style/Theme.HomeBell.TV"
+            android:screenOrientation="landscape">
+        </activity>
+
+        <!-- CallActivity — 通话中界面（双画面 + 全屏切换 + 无摄像头占位） -->
+        <activity
+            android:name=".CallActivity"
+            android:exported="false"
+            android:theme="@style/Theme.HomeBell.TV"
+            android:screenOrientation="landscape"
+            android:configChanges="orientation|screenSize|keyboardHidden"/>
+
+        <!-- SettingsActivity — Leanback style (D-Pad focusable, USB camera config) -->
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:label="@string/tv_settings_title"
+            android:parentActivityName=".MainActivity"
+            android:theme="@style/Theme.HomeBell.TV"
+            android:screenOrientation="landscape">
+            <meta-data
+                android:name="android.support.PARENT_ACTIVITY"
+                android:value=".MainActivity" />
+        </activity>
+
+        <!-- ==================== SERVICES ==================== -->
+
+        <!-- SignalingService — WebSocket long connection daemon -->
+        <service
+            android:name=".service.SignalingService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse" />
+
+        <!-- WorkManager guardian (15min periodic) -->
+        <service
+            android:name=".service.WorkManagerGuardian"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!-- OverlayService — debug only, FeatureFlags.OVERLAY_ENABLED controls runtime -->
+        <service
+            android:name=".OverlayService"
+            android:exported="false" />
+
+        <!-- ==================== BROADCAST RECEIVERS ==================== -->
+
+        <!-- BOOT_COMPLETED → start SignalingService (BEST-EFFORT, OEMs may intercept) -->
+        <receiver
+            android:name=".service.BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <!-- PowerManager → device wake from sleep (some OEMs send this) -->
+                <action android:name="android.intent.action.POWER_CONNECTED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- ★ REVIVE BROADCAST — triggered by backend ADB -->
+        <!-- exported=true is REQUIRED for adb shell am broadcast to reach it -->
+        <!-- Receiver ONLY restores signaling — NO activity, NO wake lock, NO UI -->
+        <receiver
+            android:name=".service.ReviveBroadcastReceiver"
+            android:exported="true"
+            android:permission="com.homebell.permission.REVIVE">
+            <intent-filter>
+                <action android:name="com.homebell.REVIVE_SIGNAL" />
+            </intent-filter>
+        </receiver>
+
+        <!-- ⚠️ USB device attach → auto-wake service + request UVC permission -->
+        <!-- Xiaomi TV S65 doesn't fire this through Activity intent-filter reliably, -->
+        <!-- so we ALSO listen as a standalone broadcast receiver -->
+        <receiver
+            android:name=".service.UsbDeviceAttachReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+                <action android:name="android.hardware.usb.action.USB_DEVICE_DETACHED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/usb_device_filter" />
+        </receiver>
+
+    </application>
+
+</manifest>

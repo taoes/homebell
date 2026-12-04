@@ -1,0 +1,125 @@
+# =======================================================
+# HomeBell Signaling Server (Java + SpringBoot)
+# =======================================================
+
+server:
+  port: 8080
+
+spring:
+  application:
+    name: homebell-backend
+  data:
+    redis:
+      host: localhost          # Override via env: SPRING_DATA_REDIS_HOST=redis (Docker)
+      port: 6379
+      password:                # Leave empty for local dev
+      timeout: 3s
+
+# =======================================================
+# HomeBell application config (custom, bound via HomeBellProperties)
+# =======================================================
+homebell:
+  # --- Device registration & heartbeat ---
+  device:
+    heartbeat-interval-seconds: 20     # Client heartbeats every 20s (doc value, not enforced by server)
+    offline-timeout-seconds: 60        # Device considered offline after this (3x heartbeat = jitter buffer)
+    registry-ttl-seconds: 120         # Redis key auto-expiry
+
+  # --- Coturn STUN/TURN for ICE candidate fallback ---
+  # Clients pull these from server (expose via /api/coturn endpoint)
+  # 未配置时使用 HomeBellProperties.Coturn 内置默认值
+  coturn:
+    stun-urls:
+      - stun:stun.l.google.com:19302
+      - stun:stun.miwifi.com:3478
+      - stun:coturn.local:3478
+    turn-urls:
+      - turn:coturn.local:3478?transport=udp
+    turn-username: homebell
+    # 部署时通过环境变量 HOMBELL_TURN_PASSWORD 提供，勿写入仓库
+    turn-password: ${HOMBELL_TURN_PASSWORD:}
+
+  # =======================================================
+  # --- Media Bridge (mediasoup sidecar) — 方案 1 SFU 半中继
+  # =======================================================
+  # mode: sfu-half (方案1) | sfu-full (方案2) | p2p (传统直连)
+  # sidecar 没起 → 自动降级 p2p（不影响通话）
+  media-bridge:
+    enabled: true
+    # 当前客户端实现的是标准 WebRTC P2P（SDP_OFFER/ANSWER + ICE 直连）。
+    # 设备都在同一 LAN 时优先 p2p，避免依赖 mediasoup sidecar。
+    # 若客户端后续接入 mediasoup-client，再切回 sfu-half。
+    mode: p2p
+    url: http://localhost:3000          # mediasoup HTTP API（SpringBoot 通过它创建 transport）
+    ws-url: ws://localhost:3000/ws      # mediasoup WebSocket（客户端 connect/produce/consume）
+    connect-timeout-ms: 1500            # HTTP 超时 — 没起快速失败
+    read-timeout-ms: 5000
+    output-bitrate-kbps: 600            # 下行转码码率（给 TV）
+    output-resolution: 1280x720         # 下行转码分辨率
+
+  # =======================================================
+  # --- 接口鉴权（永不过期的固定 Token） ---
+  # =======================================================
+  # 所有 /api/** 请求需带请求头：X-Auth-Token: <token>
+  # 手机端「设置 → 接口 Token」填写相同值（可理解为密码）。
+  # 未配置时启动会自动生成 UUID，并打印到启动日志：[AUTH] 未配置 HOMBELL_API_TOKEN，已自动生成接口 Token: xxx
+  security:
+    api-token: ${HOMBELL_API_TOKEN:}
+
+  # =======================================================
+  # --- TV 远程控制（APP 唤起 TV Activity） ---
+  # =======================================================
+  # GET  /api/tv/state  查询 TV 是否在前台（ADB dumpsys + WebSocket 在线状态）
+  # POST /api/tv/open   通过 ADB 亮屏并启动 TV MainActivity
+  tv:
+    device-id: tv
+    # 后端所在机器需能执行 adb；通过环境变量 HOMBELL_TV_ADB_SERIAL 提供（如 IP:5555）
+    adb-serial: ${HOMBELL_TV_ADB_SERIAL:}
+    adb-path: adb
+    package-name: com.homebell.tv
+    activity: com.homebell.tv.MainActivity
+    timeout-ms: 8000
+
+  # =======================================================
+  # --- ADB Revive (last-resort TV wake-up) ---
+  # =======================================================
+  # Boundary: TV MUST have STATIC LAN IP. Deep sleep makes ADB unreachable → caught, logged only.
+  revive:
+    enabled: true                       # Master switch — set false to disable entirely
+    # ★ TV 固定局域网 IP，通过环境变量 HOMBELL_REVIVE_TV_IP 提供
+    tv-ip: ${HOMBELL_REVIVE_TV_IP:}
+    adb-port: 5555
+    broadcast-action: com.homebell.REVIVE_SIGNAL
+    script-path: ""                     # Optional external shell script. Empty = built-in adb connect + broadcast
+    schedule:
+      cron: "0 */5 * * * *"             # Every 5 minutes (drains revive queue)
+      min-retry-interval-seconds: 1800  # Same device only retries every 30 min (rate-limit)
+
+# =======================================================
+# Logging — keep verbose for signaling debugging
+# =======================================================
+logging:
+  level:
+    com.homebell: DEBUG
+    org.springframework.web.socket: DEBUG
+
+# =======================================================
+# Docker profile — overrides for containerized deployment
+# Activate with: SPRING_PROFILES_ACTIVE=prod
+# =======================================================
+---
+spring:
+  config:
+    activate:
+      on-profile: prod
+  data:
+    redis:
+      host: redis                       # Docker Compose service name
+
+homebell:
+  coturn:
+    stun-urls:
+      - stun:coturn.local:3478
+      - stun:stun.l.google.com:19302
+    turn-urls:
+      - turn:coturn.local:3478?transport=udp

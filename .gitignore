@@ -1,0 +1,23 @@
+# ===== 构建产物 =====
+backend/target/
+client/build/
+client/*/build/
+mediasoup/node_modules/
+
+# ===== 运行时产物 =====
+backend/logs/
+backend/run/
+*.pid
+*.log
+
+# ===== 本地环境 =====
+client/local.properties
+client/.gradle/
+.gradle/
+.idea/
+*.iml
+.DS_Store
+
+# ===== 工具缓存 =====
+.trae/
+.screenshots/

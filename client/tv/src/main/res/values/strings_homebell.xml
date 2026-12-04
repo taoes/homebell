@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- TV 端设置专用字符串（大字号、清晰短词） -->
+    <string name="tv_settings_title">设置</string>
+    <string name="tv_settings_back">返回</string>
+
+    <string name="tv_status_online">在线</string>
+    <string name="tv_status_offline">离线</string>
+    <string name="tv_status_connecting">连接中</string>
+    <string name="tv_status_idle">空闲</string>
+    <string name="tv_status_calling">来电中</string>
+    <string name="tv_status_connected">通话中</string>
+
+    <string name="tv_accept_button">接听</string>
+    <string name="tv_reject_button">拒绝</string>
+    <string name="tv_hangup_button">挂断</string>
+    <string name="tv_open_settings">打开设置</string>
+
+    <string name="tv_waiting_title">等待来电</string>
+    <string name="tv_waiting_hint">请用手机端呼叫此设备</string>
+    <string name="tv_incoming_title">手机来电</string>
+    <string name="tv_incoming_sub">HomeBell 视频通话</string>
+
+    <string name="tv_card_signaling_title">信令服务器</string>
+    <string name="tv_card_media_bridge_title">SFU 下行转码（省流量）</string>
+    <string name="tv_card_camera_title">UVC 摄像头（USB 视频）</string>
+    <string name="tv_card_device_id_title">设备 ID</string>
+
+    <string name="tv_camera_detected">已检测到 UVC 摄像头</string>
+    <string name="tv_camera_not_detected">未检测到 USB 摄像头</string>
+</resources>

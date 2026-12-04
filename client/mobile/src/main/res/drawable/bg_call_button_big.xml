@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Mobile 主按钮 — 彩色渐变圆（绿→金→粉），微信风格大圆按钮 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <gradient
+        android:startColor="#389E4D"
+        android:centerColor="#FFD54F"
+        android:endColor="#FF6B9D"
+        android:type="linear"
+        android:angle="135"/>
+    <size android:width="160dp" android:height="160dp"/>
+    <stroke android:width="4dp" android:color="#FFFFFF" />
+</shape>

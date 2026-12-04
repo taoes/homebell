@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  HomeBell Mobile — 微信风格配色
+  浅色界面：#EDEDED 底 + 白色分组卡片 + #07C160 主色
+  通话界面：深色 #111111 + 白色文字 + 微信红 #FA5151 挂断
+-->
+<resources>
+    <!-- 主色 -->
+    <color name="homebell_primary">#07C160</color>
+    <color name="homebell_primary_dark">#06AD56</color>
+    <color name="homebell_primary_light">#4ED37B</color>
+
+    <!-- 浅色界面 -->
+    <color name="homebell_bg">#EDEDED</color>
+    <color name="homebell_nav_bg">#EDEDED</color>
+    <color name="homebell_bg_card">#FFFFFF</color>
+    <color name="homebell_divider">#E5E5E5</color>
+    <color name="homebell_text_primary">#191919</color>
+    <color name="homebell_text_secondary">#888888</color>
+    <color name="homebell_text_hint">#B2B2B2</color>
+
+    <!-- 状态色 -->
+    <color name="homebell_accent">#576B95</color>
+    <color name="homebell_online">#07C160</color>
+    <color name="homebell_offline">#FA5151</color>
+    <color name="homebell_unknown">#FFB74D</color>
+    <color name="homebell_green">#07C160</color>
+    <color name="homebell_red">#FA5151</color>
+
+    <!-- 深色通话界面 -->
+    <color name="homebell_call_bg">#111111</color>
+    <color name="homebell_call_surface">#1C1C1C</color>
+    <color name="homebell_call_avatar">#2C2C2C</color>
+    <color name="homebell_text_on_dark">#FFFFFF</color>
+    <color name="homebell_text_on_dark_secondary">#B2B2B2</color>
+
+    <!-- 兼容旧引用（已不再使用渐变） -->
+    <color name="homebell_call_bg_top">#EDEDED</color>
+    <color name="homebell_call_bg_mid">#EDEDED</color>
+    <color name="homebell_call_bg_bottom">#EDEDED</color>
+    <color name="homebell_gradient_1">#07C160</color>
+    <color name="homebell_gradient_2">#07C160</color>
+    <color name="homebell_gradient_3">#07C160</color>
+    <color name="homebell_gradient_4">#07C160</color>
+    <color name="homebell_text_on_gradient">#FFFFFF</color>
+</resources>

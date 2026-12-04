@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- USB Video Class filter — matches any UVC camera (class=14 = Video) -->
+<resources>
+    <usb-device class="14" />
+</resources>
