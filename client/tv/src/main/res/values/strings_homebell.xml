@@ -28,4 +28,6 @@
 
     <string name="tv_camera_detected">已检测到 UVC 摄像头</string>
     <string name="tv_camera_not_detected">未检测到 USB 摄像头</string>
+    <string name="tv_local_no_camera">本地无摄像头</string>
+    <string name="tv_local_preview_closed">本地画面已关闭\n按 OK 重新打开</string>
 </resources>

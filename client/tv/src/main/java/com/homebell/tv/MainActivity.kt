@@ -23,6 +23,7 @@ import com.homebell.core.state.CallEvent
 import com.homebell.core.state.CallState
 import com.homebell.core.state.CallStateMachine
 import com.homebell.core.webrtc.CallMediaSession
+import com.homebell.tv.camera.UvcCameraSource
 import com.homebell.tv.databinding.ActivityMainBinding
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
@@ -64,6 +65,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var signalingClient: SignalingClient
     private lateinit var stateMachine: CallStateMachine
     private var localCameraAvailable: Boolean = false
+    private var uvcPreviewBound = false
     private var signalingUrl: String? = null
     private var healthJob: kotlinx.coroutines.Job? = null
 
@@ -125,7 +127,7 @@ class MainActivity : AppCompatActivity() {
         val usb = getSystemService(Context.USB_SERVICE) as UsbManager
         val devices = usb.deviceList.values.toList()
 
-        val uvc = devices.filter { it.deviceClass == 14 }
+        val uvc = devices.filter { UvcCameraSource.isVideoDevice(it) }
         if (uvc.isNotEmpty()) {
             Log.i(tag, "UVC 摄像头已检测到: ${uvc.map { it.deviceName }}")
             localCameraAvailable = true
@@ -133,14 +135,25 @@ class MainActivity : AppCompatActivity() {
             binding.noCameraPlaceholder.visibility = android.view.View.GONE
             binding.uvcSurfaceView.visibility = android.view.View.VISIBLE
 
-            // SurfaceView 预览（UvcCameraSource 会后续接管 SurfaceHolder）
-            binding.uvcSurfaceView.holder.addCallback(object : SurfaceHolder.Callback {
-                override fun surfaceCreated(holder: SurfaceHolder) {
-                    Log.i(tag, "UVC SurfaceView created — 等待 UvcCameraSource 接入")
+            // UVC 预览：插上摄像头后由 UvcCameraSource 接管（首次会弹 USB 授权）
+            // 只在首次探测时注册回调，避免每次 onResume 重复添加
+            if (!uvcPreviewBound) {
+                uvcPreviewBound = true
+                val uvcSource = UvcCameraSource.get(this)
+                binding.uvcSurfaceView.holder.addCallback(object : SurfaceHolder.Callback {
+                    override fun surfaceCreated(holder: SurfaceHolder) {
+                        Log.i(tag, "UVC SurfaceView created — 启动预览")
+                        uvcSource.startPreview(holder.surface)
+                    }
+                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+                    override fun surfaceDestroyed(holder: SurfaceHolder) {
+                        uvcSource.stopPreview(holder.surface)
+                    }
+                })
+                if (binding.uvcSurfaceView.holder.surface.isValid) {
+                    uvcSource.startPreview(binding.uvcSurfaceView.holder.surface)
                 }
-                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
-                override fun surfaceDestroyed(holder: SurfaceHolder) {}
-            })
+            }
         } else {
             Log.w(tag, "UVC 摄像头未检测到 — 显示占位")
             binding.cameraStatusText.text = getString(R.string.tv_camera_not_detected)
@@ -228,6 +241,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun onAccept() {
         stateMachine.onEvent(CallEvent.Accept)
+
+        // 用 USB UVC 作为本端视频源（没有摄像头则回退纯音频）
+        val uvc = UvcCameraSource.get(this)
+        if (uvc.hasDevice()) {
+            CallMediaSession.setExternalVideoCapturer(uvc.createVideoCapturer())
+            uvc.open()
+            Log.i(tag, "通话使用 USB UVC 摄像头作为本端视频源")
+        }
 
         // 被叫方：先建好 PeerConnection 并监听 Offer，再回 ACCEPT
         CallMediaSession.start(

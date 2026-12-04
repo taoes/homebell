@@ -4,7 +4,6 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.view.SurfaceHolder
 import android.view.View
 import android.view.WindowManager
 import androidx.appcompat.app.AppCompatActivity
@@ -23,21 +22,21 @@ import org.webrtc.RendererCommon
  *
  * 借鉴经验（1344103/833113）：
  * 1. 全屏切换只改 ConstraintLayout.LayoutParams + bringToFront，不搬 View
- * 2. SurfaceView 生命周期：SurfaceHolder.Callback 只注册一次
- * 3. 无摄像头占位 Surface 独立控制 visibility — 纯音频通话正常
- * 4. 遥控器 OK → focusable 层触发 toggleFullscreen
+ * 2. 无摄像头占位区域独立控制 visibility — 纯音频通话正常
+ * 3. 遥控器 OK → focusable 层触发 toggleFullscreen
  *
- * UVC 摄像头接入：通过 UvcCameraSource（已在 :camera 模块）在 SurfaceHolder.Callback.surfaceCreated
- * 时把 surface 传给 UvcCameraSource.startPreview(surface)。
- *
- * 远程视频：后续接 mediasoup ConsumerTransport → transport.consume → track.addSink(Surface)。
- * MVP 阶段远程 SurfaceView 保持 GONE（远程占位或 SurfaceView 空转）。
+ * 本地小窗：直接把 CallMediaSession 的本地视频轨道渲染到 TextureViewRenderer。
+ * 不使用 SurfaceView + UVC addSurface —— 该 SurfaceView 层在本机被置于窗口层之下
+ * （SurfaceFlinger rel Z = -1），会被远端全屏/窗口背景完全遮挡，表现为小窗全黑。
  */
 class CallActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityCallBinding
 
     private var currentFullscreen = FullscreenTarget.REMOTE
+    private var localCameraOk = true
+    /** 本地小窗是否已被用户关闭（仅隐藏自画面，不影响上行视频） */
+    private var selfViewHidden = false
     private var callStartMs = 0L
     private val handler = Handler(Looper.getMainLooper())
     private val durationRunnable = object : Runnable {
@@ -61,7 +60,7 @@ class CallActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         val remoteCameraOk = intent.getBooleanExtra(EXTRA_REMOTE_CAMERA_AVAILABLE, true)
-        val localCameraOk  = intent.getBooleanExtra(EXTRA_LOCAL_CAMERA_AVAILABLE, true)
+        localCameraOk = intent.getBooleanExtra(EXTRA_LOCAL_CAMERA_AVAILABLE, true)
         val peerName = intent.getStringExtra(EXTRA_PEER_NAME) ?: "手机"
 
         binding.callStateLabel.text = peerName
@@ -72,11 +71,15 @@ class CallActivity : AppCompatActivity() {
         binding.remoteSurface.visibility = View.VISIBLE
         binding.remoteNoCameraPlaceholder.visibility = View.VISIBLE
 
-        // WebRTC 远端渲染器（本地 UVC 小窗保持 SurfaceView，需压在远端全屏之上）
+        // WebRTC 渲染器：远端全屏 + 本地 UVC 小窗（都走 TextureView，避免 SurfaceView 图层问题）
         binding.remoteSurface.init(CallMediaSession.eglContext)
         binding.remoteSurface.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
         binding.remoteSurface.setMirror(false)
-        CallMediaSession.attachRenderers(null, binding.remoteSurface)
+        binding.localSurface.init(CallMediaSession.eglContext)
+        // 保持视频原始比例，完整显示不裁剪（窗口本身也是 16:9）
+        binding.localSurface.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
+        binding.localSurface.setMirror(false)
+        CallMediaSession.attachRenderers(binding.localSurface, binding.remoteSurface)
 
         // 远端视频轨道到达后隐藏占位
         lifecycleScope.launch {
@@ -92,6 +95,12 @@ class CallActivity : AppCompatActivity() {
         binding.remoteFocusable.setOnClickListener { toggleFullscreen(FullscreenTarget.REMOTE) }
         binding.localFocusable.setOnClickListener  { toggleFullscreen(FullscreenTarget.LOCAL)  }
 
+        // 本地小窗「×」→ 关闭本地画面；关闭后点击占位可重新打开
+        binding.localCloseButton.setOnClickListener { hideLocalSelfView() }
+        binding.localNoCameraPlaceholder.setOnClickListener {
+            if (selfViewHidden) showLocalSelfView()
+        }
+
         // 挂断
         binding.hangupButton.setOnClickListener { hangupAndFinish() }
 
@@ -101,18 +110,6 @@ class CallActivity : AppCompatActivity() {
                 hangupAndFinish(sendSignal = false)
             }
         }
-
-        // UVC 本地 SurfaceView — 注册 holder callback
-        binding.localSurface.holder.addCallback(object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) {
-                // TODO: UvcCameraSource.startPreview(holder.surface) — 接入真实 USB UVC 驱动
-                // MVP 阶段只留 placeholder
-            }
-            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
-            override fun surfaceDestroyed(holder: SurfaceHolder) {
-                // TODO: UvcCameraSource.stopPreview()
-            }
-        })
 
         // 默认远程全屏 + 本地小窗
         applyRemoteFullscreen()
@@ -129,9 +126,12 @@ class CallActivity : AppCompatActivity() {
         if (localOk) {
             binding.localSurface.visibility = View.VISIBLE
             binding.localNoCameraPlaceholder.visibility = View.GONE
+            binding.localCloseButton.visibility = View.VISIBLE
         } else {
             binding.localSurface.visibility = View.GONE
             binding.localNoCameraPlaceholder.visibility = View.VISIBLE
+            binding.localCloseButton.visibility = View.GONE
+            binding.localPlaceholderText.text = getString(R.string.tv_local_no_camera)
         }
         // 远程 cameraAvailable=false → 占位
         if (remoteOk) {
@@ -141,6 +141,34 @@ class CallActivity : AppCompatActivity() {
             binding.remoteSurface.visibility = View.GONE
             binding.remoteNoCameraPlaceholder.visibility = View.VISIBLE
         }
+    }
+
+    /** 关闭本地自画面（仅隐藏小窗，仍继续向对端发送视频）。 */
+    private fun hideLocalSelfView() {
+        selfViewHidden = true
+        binding.localSurface.visibility = View.GONE
+        binding.localFocusable.visibility = View.GONE
+        binding.localCloseButton.visibility = View.GONE
+        binding.localPlaceholderText.text = getString(R.string.tv_local_preview_closed)
+        binding.localNoCameraPlaceholder.isFocusable = true
+        binding.localNoCameraPlaceholder.isClickable = true
+        binding.localNoCameraPlaceholder.visibility = View.VISIBLE
+        binding.localNoCameraPlaceholder.requestFocus()
+    }
+
+    /** 重新打开本地自画面。 */
+    private fun showLocalSelfView() {
+        if (!localCameraOk) return
+        selfViewHidden = false
+        binding.localSurface.visibility = View.VISIBLE
+        binding.localFocusable.visibility = View.VISIBLE
+        binding.localCloseButton.visibility =
+            if (currentFullscreen == FullscreenTarget.REMOTE) View.VISIBLE else View.GONE
+        binding.localNoCameraPlaceholder.isFocusable = false
+        binding.localNoCameraPlaceholder.isClickable = false
+        binding.localPlaceholderText.text = getString(R.string.tv_local_no_camera)
+        binding.localNoCameraPlaceholder.visibility = View.GONE
+        binding.localFocusable.requestFocus()
     }
 
     private fun toggleFullscreen(target: FullscreenTarget) {
@@ -155,7 +183,7 @@ class CallActivity : AppCompatActivity() {
         }
     }
 
-    /** 远程全屏 + 本地右下 PiP */
+    /** 远程全屏 + 本地右上 PiP */
     private fun applyRemoteFullscreen() {
         currentFullscreen = FullscreenTarget.REMOTE
         val cl = binding.root
@@ -167,11 +195,14 @@ class CallActivity : AppCompatActivity() {
         // D-Pad 向下「找不到下方可聚焦控件」，焦点永远切不到挂断按钮。
         setMatchParentAboveBar(cl, binding.remoteFocusable, binding.callControlBar.id)
 
-        // 本地 → PiP 右下
-        applyLocalPip()
+        // 本地 → PiP 右上
+        applyPip(binding.localSurface, binding.localNoCameraPlaceholder, binding.localFocusable)
+        binding.localCloseButton.visibility =
+            if (localCameraOk && !selfViewHidden) View.VISIBLE else View.GONE
+        binding.localCloseButton.bringToFront()
     }
 
-    /** 本地全屏 + 远程右下 PiP */
+    /** 本地全屏 + 远程右上 PiP */
     private fun applyLocalFullscreen() {
         currentFullscreen = FullscreenTarget.LOCAL
         val cl = binding.root
@@ -180,33 +211,26 @@ class CallActivity : AppCompatActivity() {
         setMatchParent(cl, binding.localNoCameraPlaceholder, bottomAnchor = binding.callControlBar.id)
         setMatchParentAboveBar(cl, binding.localFocusable, binding.callControlBar.id)
 
-        applyRemotePip()
+        // 本地全屏时不显示小窗关闭按钮（避免与全屏画面混淆）
+        binding.localCloseButton.visibility = View.GONE
+
+        applyPip(binding.remoteSurface, binding.remoteNoCameraPlaceholder, binding.remoteFocusable)
     }
 
-    private fun applyLocalPip() {
-        listOf(binding.localSurface, binding.localNoCameraPlaceholder, binding.localFocusable).forEach { view ->
+    /**
+     * 画中画小窗：右上角、16:9（与视频比例一致），配合 SCALE_ASPECT_FIT 不裁剪。
+     */
+    private fun applyPip(vararg views: View) {
+        views.forEach { view ->
             val lp = view.layoutParams as ConstraintLayout.LayoutParams
-            lp.width = dp(240)
-            lp.height = dp(320)
-            lp.setMargins(24, 24, 24, 24)
-            lp.bottomToTop = binding.callControlBar.id
+            lp.width = dp(PIP_WIDTH_DP)
+            lp.height = 0
+            lp.dimensionRatio = PIP_ASPECT_RATIO
+            lp.setMargins(0, dp(PIP_MARGIN_DP), dp(PIP_MARGIN_DP), 0)
+            lp.topToTop = ConstraintSet.PARENT_ID
+            lp.bottomToBottom = ConstraintSet.UNSET
+            lp.bottomToTop = ConstraintSet.UNSET
             lp.endToEnd = ConstraintSet.PARENT_ID
-            lp.topToTop = ConstraintSet.UNSET
-            lp.startToStart = ConstraintSet.UNSET
-            view.layoutParams = lp
-            view.bringToFront()
-        }
-    }
-
-    private fun applyRemotePip() {
-        listOf(binding.remoteSurface, binding.remoteNoCameraPlaceholder, binding.remoteFocusable).forEach { view ->
-            val lp = view.layoutParams as ConstraintLayout.LayoutParams
-            lp.width = dp(240)
-            lp.height = dp(320)
-            lp.setMargins(24, 24, 24, 24)
-            lp.bottomToTop = binding.callControlBar.id
-            lp.endToEnd = ConstraintSet.PARENT_ID
-            lp.topToTop = ConstraintSet.UNSET
             lp.startToStart = ConstraintSet.UNSET
             view.layoutParams = lp
             view.bringToFront()
@@ -218,6 +242,7 @@ class CallActivity : AppCompatActivity() {
         val lp = view.layoutParams as ConstraintLayout.LayoutParams
         lp.width = 0
         lp.height = 0
+        lp.dimensionRatio = null
         lp.topToTop = ConstraintSet.PARENT_ID
         lp.bottomToBottom = bottomAnchor
         lp.startToStart = ConstraintSet.PARENT_ID
@@ -231,6 +256,7 @@ class CallActivity : AppCompatActivity() {
         val lp = view.layoutParams as ConstraintLayout.LayoutParams
         lp.width = 0
         lp.height = 0
+        lp.dimensionRatio = null
         lp.topToTop = ConstraintSet.PARENT_ID
         lp.bottomToTop = barId
         lp.bottomToBottom = ConstraintSet.UNSET
@@ -268,10 +294,11 @@ class CallActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         handler.removeCallbacks(durationRunnable)
-        CallMediaSession.detachRenderers(null, binding.remoteSurface)
+        CallMediaSession.detachRenderers(binding.localSurface, binding.remoteSurface)
         // 整应用退出时确保媒体资源释放（stop 幂等）
         CallMediaSession.stop()
         try { binding.remoteSurface.release() } catch (_: Throwable) {}
+        try { binding.localSurface.release() } catch (_: Throwable) {}
         super.onDestroy()
     }
 
@@ -281,6 +308,11 @@ class CallActivity : AppCompatActivity() {
         const val EXTRA_REMOTE_CAMERA_AVAILABLE = "extra_remote_camera_available"
         const val EXTRA_LOCAL_CAMERA_AVAILABLE  = "extra_local_camera_available"
         const val EXTRA_PEER_NAME               = "extra_peer_name"
+
+        /** 画中画小窗宽度与边距，宽高比固定 16:9（与摄像头输出一致，配合 FIT 不裁剪） */
+        private const val PIP_WIDTH_DP = 200
+        private const val PIP_MARGIN_DP = 24
+        private const val PIP_ASPECT_RATIO = "16:9"
 
         /** 便捷启动入口 — 由 MainActivity accept 后调用 */
         fun start(activity: AppCompatActivity, remoteCamera: Boolean, localCamera: Boolean, peerName: String) {

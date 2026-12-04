@@ -38,6 +38,7 @@ import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
+import org.webrtc.VideoCapturer
 import org.webrtc.VideoCodecInfo
 import org.webrtc.VideoEncoder
 import org.webrtc.VideoEncoderFactory
@@ -86,7 +87,9 @@ object CallMediaSession {
     private var eglBase: EglBase? = null
     private var peerConnection: PeerConnection? = null
 
-    private var videoCapturer: CameraVideoCapturer? = null
+    private var videoCapturer: VideoCapturer? = null
+    /** 外部采集器（电视端 USB UVC），由 App 在 start() 前注入。 */
+    private var externalVideoCapturer: VideoCapturer? = null
     @Volatile private var usingFrontCamera = true
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
     private var localVideoSource: VideoSource? = null
@@ -117,6 +120,14 @@ object CallMediaSession {
     val isActive: Boolean get() = running
     val hasLocalVideo: Boolean get() = localVideoTrack != null
     fun getLastError(): String? = lastError
+
+    /**
+     * 注入外部视频采集器（电视端 USB UVC）。
+     * 必须在 start() 之前调用；传 null 表示回退到 Camera2。
+     */
+    fun setExternalVideoCapturer(capturer: VideoCapturer?) {
+        externalVideoCapturer = capturer
+    }
 
     /**
      * 开始一次媒体会话。
@@ -204,6 +215,7 @@ object CallMediaSession {
             pendingCandidates.clear()
             remoteDescSet = false
             answerSent = false
+            externalVideoCapturer = null
             Log.i(TAG, "会话已释放")
         }
 
@@ -302,6 +314,29 @@ object CallMediaSession {
             }
         }
 
+        // 外部采集器（电视端 USB UVC）优先：USB 授权与取流由 UvcCameraSource 负责
+        val external = externalVideoCapturer
+        if (external != null) {
+            try {
+                val helper = SurfaceTextureHelper.create("HomeBell-UvcCapture", eglBase?.eglBaseContext)
+                val source = f.createVideoSource(false)
+                external.initialize(helper, ctx, source.capturerObserver)
+                external.startCapture(1280, 720, 30)
+
+                val track = f.createVideoTrack("homebell-video", source)
+                videoCapturer = external
+                surfaceTextureHelper = helper
+                localVideoSource = source
+                localVideoTrack = track
+                peerConnection?.addTrack(track, listOf(STREAM_ID))
+                mainHandler.post { localRenderer?.let { r -> try { track.addSink(r) } catch (_: Throwable) {} } }
+                Log.i(TAG, "本端视频轨道已添加（USB UVC 外部采集器）")
+            } catch (e: Throwable) {
+                Log.w(TAG, "UVC 视频轨道创建失败（降级纯音频）: ${e.message}")
+            }
+            return
+        }
+
         // 摄像头权限检查
         if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA)
             != PackageManager.PERMISSION_GRANTED
@@ -361,6 +396,10 @@ object CallMediaSession {
             return
         }
         val ctx = appContext ?: return
+        if (videoCapturer !is CameraVideoCapturer) {
+            Log.i(TAG, "switchCamera 忽略 — 当前为外部采集器（USB UVC）")
+            return
+        }
         val source = localVideoSource ?: run {
             Log.w(TAG, "switchCamera 忽略 — 无本地视频源")
             return

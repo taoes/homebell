@@ -89,25 +89,26 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent" />
 
-    <!-- 本地小窗（悬浮在远端全屏画面之上） -->
-    <SurfaceView
+    <!-- 本地小窗（TextureView 渲染本地视频轨道，可正常叠加在远端画面之上） -->
+    <com.homebell.core.webrtc.TextureViewRenderer
         android:id="@+id/localSurface"
-        android:layout_width="320dp"
-        android:layout_height="240dp"
-        android:layout_margin="32dp"
-        android:background="@color/tv_surface"
-        android:elevation="8dp"
+        android:layout_width="200dp"
+        android:layout_height="0dp"
+        android:layout_marginTop="24dp"
+        android:layout_marginEnd="24dp"
+        app:layout_constraintDimensionRatio="16:9"
         app:layout_constraintTop_toTopOf="parent"
         app:layout_constraintEnd_toEndOf="parent" />
 
     <FrameLayout
         android:id="@+id/localNoCameraPlaceholder"
-        android:layout_width="320dp"
-        android:layout_height="240dp"
-        android:layout_margin="32dp"
+        android:layout_width="200dp"
+        android:layout_height="0dp"
+        android:layout_marginTop="24dp"
+        android:layout_marginEnd="24dp"
         android:background="@drawable/bg_tv_pip_card"
-        android:elevation="8dp"
         android:visibility="gone"
+        app:layout_constraintDimensionRatio="16:9"
         app:layout_constraintTop_toTopOf="parent"
         app:layout_constraintEnd_toEndOf="parent">
 
@@ -119,35 +120,60 @@
             android:orientation="vertical">
 
             <ImageView
-                android:layout_width="40dp"
-                android:layout_height="40dp"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
                 android:contentDescription="无摄像头"
                 android:src="@drawable/ic_videocam"
                 app:tint="@color/tv_text_hint" />
 
             <TextView
+                android:id="@+id/localPlaceholderText"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="6dp"
                 android:text="本地无摄像头"
                 android:textColor="@color/tv_text_secondary"
-                android:textSize="14sp" />
+                android:textSize="13sp" />
         </LinearLayout>
     </FrameLayout>
 
     <View
         android:id="@+id/localFocusable"
-        android:layout_width="320dp"
-        android:layout_height="240dp"
-        android:layout_margin="32dp"
+        android:layout_width="200dp"
+        android:layout_height="0dp"
+        android:layout_marginTop="24dp"
+        android:layout_marginEnd="24dp"
         android:background="@android:color/transparent"
         android:clickable="true"
         android:contentDescription="按 OK 切换本地全屏"
         android:focusable="true"
         android:nextFocusDown="@id/hangupButton"
         android:nextFocusLeft="@id/remoteFocusable"
+        android:nextFocusRight="@id/localCloseButton"
+        app:layout_constraintDimensionRatio="16:9"
         app:layout_constraintTop_toTopOf="parent"
         app:layout_constraintEnd_toEndOf="parent" />
+
+    <!-- 本地小窗关闭按钮：遥控器「右」选中，「OK」关闭本地画面 -->
+    <TextView
+        android:id="@+id/localCloseButton"
+        android:layout_width="32dp"
+        android:layout_height="32dp"
+        android:layout_marginTop="6dp"
+        android:layout_marginEnd="6dp"
+        android:background="@drawable/bg_tv_pip_close"
+        android:clickable="true"
+        android:contentDescription="关闭本地画面"
+        android:elevation="12dp"
+        android:focusable="true"
+        android:gravity="center"
+        android:nextFocusDown="@id/hangupButton"
+        android:nextFocusLeft="@id/localFocusable"
+        android:text="×"
+        android:textColor="@color/tv_text_primary"
+        android:textSize="20sp"
+        app:layout_constraintEnd_toEndOf="@id/localSurface"
+        app:layout_constraintTop_toTopOf="@id/localSurface" />
 
     <!-- 顶部信息 -->
     <LinearLayout

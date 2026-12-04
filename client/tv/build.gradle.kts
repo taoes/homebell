@@ -64,21 +64,11 @@ dependencies {
     //   implementation(libs.leanback)
     //   implementation(libs.leanback.preference)
 
-    // ⚠️ UVC USB Camera for Android TV — PLACEHOLDER DEPENDENCY
-    // Camera2 API does NOT expose USB UVC camera nodes on Xiaomi TV.
-    // libuvccamera gives us direct user-space USB video capture via UsbManager.
-    //
-    // ⛔ CURRENTLY COMMENTED OUT — UvcCameraSource.kt has been refactored to use
-    // pure Android UsbManager API + custom NV21→I420 (no libuvccamera required
-    // for skeleton compilation). When ready: uncomment below AND wire up real
-    // MJPEG/NV21 decode via libuvccamera's built-in decoders.
-    //
-    // implementation(libs.libuvccamera.core)
-    // OR direct: implementation("com.serenegiant:usbcamera:0.3.16") // JitPack
-
-    // ⚠️ AndroidUSBCamera — secondary fallback library
-    // If libuvccamera fails on specific firmware version, try this one instead
-    // implementation("com.jiangxqe:AndroidUSBCamera:1.3.4")
+    // ⚠️ UVC USB Camera for Android TV
+    // Camera2 API 不暴露 USB UVC 摄像头，因此使用 UVCAndroid（内置 libuvccamera
+    // 的 native libusb，支持 isochronous 传输），负责 USB 授权、取流与预览。
+    // 依赖来自 Maven Central（com.herohan:UVCAndroid），无需 JitPack。
+    implementation("com.herohan:UVCAndroid:1.0.13")
 
     // WorkManager (background guardian for TV process resurrection)
     implementation(libs.workmanager.runtime.ktx)

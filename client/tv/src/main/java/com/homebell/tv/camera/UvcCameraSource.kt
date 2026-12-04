@@ -1,384 +1,263 @@
 package com.homebell.tv.camera
 
-import android.app.PendingIntent
-import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
-import android.hardware.usb.UsbDeviceConnection
-import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
-import com.homebell.core.webrtc.CustomVideoCapturer
-import com.homebell.core.webrtc.RtcVideoFrame
-import com.homebell.core.webrtc.RtcVideoFrame.PixelFormat
+import com.herohan.uvcapp.CameraException
+import com.herohan.uvcapp.CameraHelper
+import com.herohan.uvcapp.ICameraHelper
+import com.serenegiant.usb.IFrameCallback
+import com.serenegiant.usb.Size
+import com.serenegiant.usb.UVCCamera
+import com.serenegiant.utils.UVCUtils
 
 /**
- * =======================================================
- * UvcCameraSource — USB Video Class camera for Xiaomi TV S65
+ * 电视端 UVC 摄像头入口（单例）。
  *
- * ⚠️ CRITICAL ASSUMPTION (Xiaomi TV S65 specific):
- *   Camera2 API does NOT expose USB UVC camera nodes on Xiaomi TV.
- *   UsbManager is the ONLY way to enumerate USB devices.
- *   We capture MJPEG/YUV frames in USER SPACE and inject into WebRTC
- *   via [CustomVideoCapturer] (see core/webrtc/).
+ * 职责：
+ *  - USB 设备发现与授权（UVCAndroid / libuvccamera 内部处理 USB 权限弹窗）
+ *  - 本地预览：把 Surface / SurfaceTexture 交给摄像头渲染
+ *  - 上行：NV21 帧交给 [UvcVideoCapturer]，再注入 WebRTC
  *
- * ⚠️ WebRTC NOTE:
- *   This class now uses PLUGGABLE [RtcVideoFrame] (core.webrtc).
- *   When real org.webrtc is bound, TvModuleAdapter will convert:
- *     RtcVideoFrame → org.webrtc.VideoFrame
- *   Don't import org.webrtc directly here — keep core clean.
- *
- * =======================================================
- *
- * Architecture:
- *   UsbManager → listDevices() → pick class=14 (Video)
- *     → requestPermission() (Leanback dialog on TV)
- *     → openDevice() → UsbDeviceConnection.bulkTransfer
- *     → parse UVC descriptors in user space (or delegate to libuvccamera)
- *     → onFrame callback: MJPEG/NV21/I420 bytes + width + height
- *     → convert to [RtcVideoFrame] (apply rotation! TV landscape ≠ phone portrait)
- *     → pushVideoFrame() → CustomVideoCapturer.queueVideoFrame()
- *
- * =======================================================
- *
- * PITFALLS (MUST KNOW THESE BEFORE TESTING):
- *
- *   1. THREADING:
- *      - UsbManager.bulkTransfer() BLOCKS — run on dedicated thread pool
- *      - Frame callbacks → CustomVideoCapturer.queueVideoFrame() is thread-safe
- *      - NEVER call bulkTransfer from WebRTC signaling thread → deadlock risk
- *
- *   2. PIXEL FORMAT CONVERSION:
- *      - libuvccamera typically gives NV21 (Y + VU interleaved)
- *      - When real WebRTC bound, org.webrtc.VideoFrame needs I420 Buffer
- *      - See convertNv21ToI420() below — pre-convert here so module adapter is simple
- *      - "Don't hardcode one color format" → FeatureFlags let us switch later
- *
- *   3. SCREEN ROTATION & RESOLUTION:
- *      - TV is LANDSCAPE (width > height), UVC may output portrait frames
- *      - ⚠️ Xiaomi TV default camera rotation = 90° (not 0°)
- *      - Default: 1280x720 @30fps (720p landscape — balance quality vs TV chip load)
- *        1080p works but may be heavy on Xiaomi S65's Amlogic T962 chip
- *
- *   4. USB PERMISSION + HOTPLUG:
- *      - Register USB_DEVICE_ATTACHED intent-filter in Manifest (class=14)
- *      - Request permission via UsbManager.requestPermission() with PendingIntent
- *      - On Xiaomi TV: permission dialog IS shown but user must confirm with remote OK
- *      - Detach → stopCapturing + releaseDevice; Attach → requestPermission + start
- *
- *   5. POWER & STABILITY:
- *      - Cheap webcams draw too much current → TV USB brownouts
- *        → Fix: powered USB hub (5V external supply)
- *      - libuvccamera auto-reconnect: add retry logic (3 retries, 500ms apart)
- *
- *   6. FRAME INJECTION TIMING:
- *      - MUST: WebRtcEngine.attachCustomVideoSource() called BEFORE startCapturing()
- *        Otherwise frames queue up but nobody reads
- *      - MUST: PeerConnection created before attachCustomVideoSource
- *
- * =======================================================
- *
- * DEPENDENCY: com.serenegiant:usbcamera:0.3.16 (JitPack) — TODO when integrating
- *   → provides UsbCamera, UsbConnection, UsbManagerHelper
- *   → Jetifier required in root gradle.properties (0.3.x has support-v4 dep)
- *
- * FALLBACK: AndroidUSBCamera (com.jiangxqe) is wired in TV/build.gradle.kts
- *   as commented alternative.
- * =======================================================
+ * 预览与推流共用同一个 UVCCamera，因此通话期间本地小窗和远端画面同时可用。
  */
-class UvcCameraSource(
-    private val context: Context,
-    private val customCapturer: CustomVideoCapturer? = null
-) {
+class UvcCameraSource private constructor(context: Context) {
+
     private val tag = "UvcCameraSource"
+    private val appContext = context.applicationContext
+    private val handler = Handler(Looper.getMainLooper())
 
-    private val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
-    private var deviceConnection: UsbDeviceConnection? = null
-    private var capturedDevice: UsbDevice? = null
-    private var started = false
-    private var captureThread: Thread? = null
-    private var running = false
-    private var frameRate = 30
-    private var width = 1280
-    private var height = 720
-    private var rotation = 90  // ⚠️ Xiaomi TV default UVC output needs 90° rotation
+    private val openTimeout = Runnable {
+        if (!opened) {
+            opening = false
+            Log.w(tag, "打开摄像头超时（USB 授权未确认？）")
+        }
+    }
 
-    /** ⚠️ Permission receiver — MUST register BEFORE openDevice(). */
-    private var permissionReceiver: BroadcastReceiver? = null
+    private val stateCallback = object : ICameraHelper.StateCallback {
+        override fun onAttach(device: UsbDevice) {
+            Log.i(tag, "UVC 接入: ${device.productName} (${device.vendorId}:${device.productId})")
+        }
+
+        override fun onDeviceOpen(device: UsbDevice, isFirstOpen: Boolean) {
+            // 优先 720p，降低电视端编码压力；不支持时 onError 会回落默认尺寸
+            val size = preferredSize() ?: Size(
+                UVCCamera.DEFAULT_PREVIEW_FRAME_FORMAT,
+                1280,
+                720,
+                30,
+                null
+            )
+            Log.i(tag, "USB 设备已打开，请求预览尺寸 ${size.width}x${size.height}")
+            helper.openCamera(size)
+        }
+
+        override fun onCameraOpen(device: UsbDevice) {
+            handler.removeCallbacks(openTimeout)
+            opened = true
+            opening = false
+
+            val size = runCatching { helper.previewSize }.getOrNull()
+            if (size != null && size.width > 0 && size.height > 0) {
+                frameWidth = size.width
+                frameHeight = size.height
+            }
+            activeCapturer?.updateFrameSize(frameWidth, frameHeight)
+
+            // ⚠️ 必须在摄像头真正打开后再设置帧回调，否则库内部 mUVCCamera 为空会忽略
+            helper.setFrameCallback(frameCallback, UVCCamera.PIXEL_FORMAT_NV21)
+
+            runCatching { helper.startPreview() }
+                .onFailure { Log.w(tag, "startPreview 失败: ${it.message}") }
+            surfaces.forEach { surface ->
+                runCatching { helper.addSurface(surface, false) }
+                    .onFailure { Log.w(tag, "添加预览 surface 失败: ${it.message}") }
+            }
+
+            Log.i(tag, "UVC 已打开: ${device.productName} ${frameWidth}x$frameHeight，预览 surface=${surfaces.size}")
+        }
+
+        override fun onCameraClose(device: UsbDevice) {
+            opened = false
+            Log.i(tag, "UVC 已关闭: ${device.productName}")
+        }
+
+        override fun onDeviceClose(device: UsbDevice) {
+            Log.i(tag, "USB 设备已关闭: ${device.productName}")
+        }
+
+        override fun onDetach(device: UsbDevice) {
+            opened = false
+            opening = false
+            cameraDevice = null
+            handler.removeCallbacks(openTimeout)
+            Log.w(tag, "UVC 已拔出: ${device.productName}")
+        }
+
+        override fun onCancel(device: UsbDevice) {
+            opened = false
+            opening = false
+            handler.removeCallbacks(openTimeout)
+            Log.w(tag, "UVC 授权被拒绝: ${device.productName}")
+        }
+
+        override fun onError(device: UsbDevice, error: CameraException) {
+            opened = false
+            opening = false
+            handler.removeCallbacks(openTimeout)
+            Log.e(tag, "UVC 错误: ${error.message}")
+            // 指定的 720p 可能不被支持：回退默认尺寸重试一次
+            if (!sizeFallbackTried) {
+                sizeFallbackTried = true
+                Log.w(tag, "按指定尺寸打开失败，回退默认尺寸重试")
+                handler.postDelayed({ runCatching { helper.openCamera() } }, 300)
+            }
+        }
+    }
+
+    private val frameCallback = IFrameCallback { frame ->
+        val capturer = activeCapturer ?: return@IFrameCallback
+        val width = frameWidth
+        val height = frameHeight
+        if (width <= 0 || height <= 0) return@IFrameCallback
+        capturer.onNv21Frame(frame, width, height)
+    }
+
+    private val helper: CameraHelper
+
+    @Volatile
+    private var opened = false
+
+    @Volatile
+    private var opening = false
+
+    @Volatile
+    private var sizeFallbackTried = false
+
+    @Volatile
+    private var frameWidth = 1280
+
+    @Volatile
+    private var frameHeight = 720
+
+    private var cameraDevice: UsbDevice? = null
+
+    /** 预览目标：SurfaceView 的 Surface 或 TextureView 的 SurfaceTexture（库内部都支持） */
+    private val surfaces = LinkedHashSet<Any>()
+
+    @Volatile
+    private var activeCapturer: UvcVideoCapturer? = null
+
+    init {
+        UVCUtils.init(appContext)
+        helper = CameraHelper()
+        helper.setStateCallback(stateCallback)
+    }
 
     companion object {
-        const val ACTION_USB_PERMISSION = "com.homebell.USB_PERMISSION"
-        private const val MAX_RETRIES = 3
-        private const val RETRY_INTERVAL_MS = 500L
+        private const val OPEN_TIMEOUT_MS = 15_000L
 
-        // NV21 → I420 conversion (common UVC output → WebRTC expected input)
-        fun convertNv21ToI420(nv21: ByteArray, width: Int, height: Int): ByteArray {
-            val ySize = width * height
-            val uvSize = ySize / 4
-            val i420 = ByteArray(ySize + uvSize + uvSize)
+        @Volatile
+        private var instance: UvcCameraSource? = null
 
-            // Y plane — NV21 and I420 Y are identical, copy as-is
-            System.arraycopy(nv21, 0, i420, 0, ySize)
-
-            // UV plane: NV21 stores as VUVU... (interleaved)
-            // I420 stores as UUU... then VVV... (planar)
-            val vuStart = ySize
-            for (i in 0 until uvSize) {
-                i420[ySize + i] = nv21[vuStart + 1 + 2 * i]  // U
-                i420[ySize + uvSize + i] = nv21[vuStart + 2 * i]  // V
+        fun get(context: Context): UvcCameraSource =
+            instance ?: synchronized(this) {
+                instance ?: UvcCameraSource(context).also { instance = it }
             }
-            return i420
-        }
 
-        /**
-         * Convert raw UVC frame bytes into [RtcVideoFrame].
-         *
-         * Rotation is recorded in RtcVideoFrame.rotationDegrees; actual pixel rotation
-         * happens at the WebRTC adapter layer when binding org.webrtc.
-         *
-         * @param raw       Raw bytes from UVC capture (assumed NV21 — most common)
-         * @param width     Frame width in pixels
-         * @param height    Frame height in pixels
-         * @param rotationDeg  Required rotation (90° for Xiaomi TV landscape fix)
-         * @param timestampNs  Capture timestamp in nanos
-         */
-        fun buildVideoFrame(
-            raw: ByteArray, width: Int, height: Int, rotationDeg: Int, timestampNs: Long
-        ): RtcVideoFrame {
-            // Convert NV21 → I420 in here (pre-convert so adapter layer is simple)
-            val i420 = convertNv21ToI420(raw, width, height)
-            return RtcVideoFrame(
-                width = width,
-                height = height,
-                pixelFormat = PixelFormat.I420,
-                data = i420,
-                rotationDegrees = rotationDeg,
-                timestampNs = timestampNs
-            )
-        }
-    }
+        fun peek(): UvcCameraSource? = instance
 
-    // ==================== MinSdk 21 USB helpers ====================
-
-    /** MinSdk 21 compatible video device check (no interfaceList on API < 24). */
-    private fun UsbDevice.isVideoDevice(): Boolean {
-        for (i in 0 until interfaceCount) {
-            if (getInterface(i).interfaceClass == UsbConstants.USB_CLASS_VIDEO) return true
-        }
-        return false
-    }
-
-    /** MinSdk 21 compatible Video Streaming interface finder. */
-    private fun UsbDevice.findVideoStreamingInterface(): UsbInterface? {
-        for (i in 0 until interfaceCount) {
-            val iface = getInterface(i)
-            if (iface.interfaceClass == UsbConstants.USB_CLASS_VIDEO && iface.interfaceSubclass == 1) {
-                return iface
+        fun isVideoDevice(device: UsbDevice): Boolean {
+            if (device.deviceClass == UsbConstants.USB_CLASS_VIDEO) return true
+            for (i in 0 until device.interfaceCount) {
+                if (device.getInterface(i).interfaceClass == UsbConstants.USB_CLASS_VIDEO) return true
             }
+            return false
         }
-        return null
     }
 
-    // ==================== Public API ====================
+    // ==================== 设备与生命周期 ====================
 
-    /** List all UVC USB devices (class=14 = Video). */
-    fun listUvcDevices(): List<UsbDevice> {
+    fun hasDevice(): Boolean = findDevice() != null
+
+    private fun findDevice(): UsbDevice? {
         return try {
-            val devices = usbManager.deviceList
-            devices.values.filter { device ->
-                if (device.deviceClass == UsbConstants.USB_CLASS_VIDEO) return@filter true
-                device.isVideoDevice()
-            }.also {
-                Log.i(tag, "Found ${it.size} UVC device(s): ${it.map { "${it.productName} (${it.vendorId}:${it.productId})" }}")
-            }
-        } catch (e: Exception) {
-            Log.w(tag, "listUvcDevices failed: ${e.message}")
-            emptyList()
+            val usb = appContext.getSystemService(Context.USB_SERVICE) as UsbManager
+            usb.deviceList.values.firstOrNull { isVideoDevice(it) }
+        } catch (e: Throwable) {
+            Log.w(tag, "枚举 USB 设备失败: ${e.message}")
+            null
         }
     }
 
-    /** Request UVC permission for a device. Triggers Leanback dialog on TV. */
-    fun requestPermission(
-        device: UsbDevice, onGranted: () -> Unit, onDenied: () -> Unit
-    ) {
-        if (usbManager.hasPermission(device)) {
-            Log.i(tag, "Permission already granted for ${device.productName}")
-            onGranted()
+    /** 优先 720p，避免 1080p NV21 转换 + VP8 软编拖垮电视。 */
+    private fun preferredSize(): Size? {
+        val sizes = runCatching { helper.supportedSizeList }.getOrNull() ?: return null
+        if (sizes.isEmpty()) return null
+        sizes.firstOrNull { it.width == 1280 && it.height == 720 }?.let { return it }
+        return sizes.filter { it.width * it.height <= 1280 * 720 }
+            .maxByOrNull { it.width * it.height }
+            ?: sizes.minByOrNull { it.width * it.height }
+    }
+
+    /** 打开摄像头（可能弹出 USB 授权框），可重复调用。 */
+    fun open() {
+        if (opened || opening) return
+        val device = findDevice() ?: run {
+            Log.w(tag, "未发现 UVC 摄像头")
             return
         }
-
-        permissionReceiver = object : BroadcastReceiver() {
-            override fun onReceive(ctx: Context, intent: Intent) {
-                val resultDevice = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
-                val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                Log.i(tag, "Permission broadcast: granted=$granted device=${resultDevice?.productName}")
-                if (granted && resultDevice == device) {
-                    onGranted()
-                } else {
-                    onDenied()
-                }
-                ctx.unregisterReceiver(this)
-                permissionReceiver = null
-            }
-        }
-        context.registerReceiver(permissionReceiver, IntentFilter(ACTION_USB_PERMISSION))
-
-        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        val pi = PendingIntent.getBroadcast(
-            context, 0, Intent(ACTION_USB_PERMISSION), flags
-        )
-        usbManager.requestPermission(device, pi)
-        Log.i(tag, "Requested UVC permission for ${device.productName}")
+        opening = true
+        sizeFallbackTried = false
+        cameraDevice = device
+        handler.removeCallbacks(openTimeout)
+        handler.postDelayed(openTimeout, OPEN_TIMEOUT_MS)
+        Log.i(tag, "选中 UVC 设备: ${device.productName} (${device.vendorId}:${device.productId})")
+        helper.selectDevice(device)
     }
 
-    /** Start capturing from first UVC device (auto-picks). */
-    fun startCapturing(
-        targetWidth: Int = 1280,
-        targetHeight: Int = 720,
-        targetFps: Int = 30,
-        onFrameRaw: ((ByteArray, Int, Int) -> Unit)? = null
-    ) {
-        if (started) return
-        this.width = targetWidth
-        this.height = targetHeight
-        this.frameRate = targetFps
-
-        val device = listUvcDevices().firstOrNull() ?: run {
-            Log.w(tag, "No UVC device found — skipping camera (audio-only call fallback)")
-            return
-        }
-
-        requestPermission(
-            device,
-            onGranted = { actuallyStart(device, targetWidth, targetHeight, targetFps, onFrameRaw) },
-            onDenied = { Log.w(tag, "UVC permission denied — camera not started") }
-        )
+    /** 创建本次通话使用的采集器；同一时刻只保留一个。 */
+    fun createVideoCapturer(): UvcVideoCapturer {
+        val capturer = UvcVideoCapturer()
+        capturer.updateFrameSize(frameWidth, frameHeight)
+        activeCapturer = capturer
+        return capturer
     }
 
-    private fun actuallyStart(
-        device: UsbDevice, width: Int, height: Int, fps: Int,
-        onFrameRaw: ((ByteArray, Int, Int) -> Unit)?
-    ) {
-        try {
-            val connection = usbManager.openDevice(device) ?: run {
-                Log.w(tag, "Failed to openDevice — permission may have been revoked")
-                return
-            }
-
-            val iface: UsbInterface? = device.findVideoStreamingInterface()
-
-            if (iface == null) {
-                Log.w(tag, "Device has no Video Streaming interface — may not be a true UVC camera")
-                connection.close()
-                return
-            }
-
-            if (!connection.claimInterface(iface, true)) {
-                Log.w(tag, "claimInterface failed — camera may be in use elsewhere")
-                connection.close()
-                return
-            }
-
-            deviceConnection = connection
-            capturedDevice = device
-            started = true
-            running = true
-
-            Log.i(tag, "UVC camera started: ${device.productName} ${device.vendorId}:${device.productId} ${width}x${height} @${fps}fps")
-            Log.i(tag, "Rotation hint: ${rotation}° (Xiaomi TV S65 default)")
-
-            captureThread = Thread {
-                Log.i(tag, "Capture thread started")
-                captureLoop(onFrameRaw)
-            }.apply { name = "UvcCamera-Capture"; isDaemon = true }
-            captureThread?.start()
-
-        } catch (e: Exception) {
-            Log.w(tag, "actuallyStart failed: ${e.message}")
+    /** 本地预览：Surface/SurfaceTexture 创建后调用。 */
+    fun startPreview(target: Any) {
+        surfaces.add(target)
+        Log.i(tag, "startPreview target=${target.javaClass.simpleName} opened=$opened surfaces=${surfaces.size}")
+        if (opened) {
+            runCatching { helper.addSurface(target, false) }
+                .onFailure { Log.w(tag, "添加预览 surface 失败: ${it.message}") }
+        } else {
+            open()
         }
     }
 
-    /**
-     * Capture loop — runs on dedicated thread.
-     *
-     * Real implementation: bulkTransfer + MJPEG/NV21 decode via libuvccamera.
-     * Current skeleton: simulated black frames to keep architecture wired up.
-     */
-    private fun captureLoop(onFrameRaw: ((ByteArray, Int, Int) -> Unit)?) {
-        var frameCount = 0L
-        val buffer = ByteArray(width * height * 3 / 2 + 256)  // NV21 max size + padding
-
-        while (running && started) {
-            try {
-                // ⚠️ PLACEHOLDER: real bulkTransfer + MJPEG/NV21 decode via libuvccamera here
-                Thread.sleep(1000L / frameRate)
-
-                val timestampNs = System.nanoTime()
-                onFrameRaw?.invoke(buffer, width, height)
-
-                val capturer = customCapturer
-                if (capturer != null) {
-                    val frame = buildVideoFrame(buffer, width, height, rotation, timestampNs)
-                    capturer.queueVideoFrame(frame)
-                }
-
-                frameCount++
-                if (frameCount % 150 == 0L) {  // Every 5s at 30fps
-                    Log.d(tag, "Captured ${frameCount} frames @${width}x${height}")
-                }
-
-            } catch (e: Exception) {
-                if (running) {
-                    Log.w(tag, "Capture error (will retry): ${e.message}")
-                    Thread.sleep(RETRY_INTERVAL_MS)
-                }
-            }
-        }
-        Log.i(tag, "Capture loop exited — ${frameCount} total frames")
+    /** 本地预览：Surface/SurfaceTexture 销毁后调用。 */
+    fun stopPreview(target: Any) {
+        surfaces.remove(target)
+        Log.i(tag, "stopPreview target=${target.javaClass.simpleName} surfaces=${surfaces.size}")
+        runCatching { helper.removeSurface(target) }
+            .onFailure { Log.w(tag, "移除预览 surface 失败: ${it.message}") }
     }
 
-    fun stopCapturing() {
-        Log.i(tag, "stopCapturing()")
-        running = false
-        started = false
-        captureThread?.interrupt()
-        captureThread?.join(1000)
-
-        try {
-            deviceConnection?.let { conn ->
-                capturedDevice?.let { dev ->
-                    val iface = dev.findVideoStreamingInterface()
-                    if (iface != null) conn.releaseInterface(iface)
-                }
-                conn.close()
-            }
-        } catch (e: Exception) { Log.w(tag, "cleanup error: ${e.message}") }
-
-        deviceConnection = null
-        capturedDevice = null
-        captureThread = null
-    }
-
-    /** Hot-attach callback — called from UsbDeviceAttachReceiver. */
-    fun onDeviceAttached(device: UsbDevice) {
-        Log.i(tag, "USB device attached: ${device.productName}")
-        if (device.deviceClass == UsbConstants.USB_CLASS_VIDEO ||
-            device.isVideoDevice()) {
-            Log.i(tag, "Attached device IS a UVC camera — will start capturing on permission")
-            stopCapturing()
-            requestPermission(device,
-                onGranted = { startCapturing() },
-                onDenied = { Log.w(tag, "Permission denied for newly-attached camera") }
-            )
-        }
-    }
-
-    /** Hot-detach callback — camera unplugged mid-call. */
-    fun onDeviceDetached(device: UsbDevice) {
-        Log.w(tag, "USB device DETACHED: ${device.productName}")
-        stopCapturing()
+    /** 关闭摄像头（退出通话/应用时）。 */
+    fun close() {
+        handler.removeCallbacks(openTimeout)
+        opening = false
+        opened = false
+        activeCapturer = null
+        surfaces.clear()
+        cameraDevice = null
+        runCatching { helper.stopPreview() }
+        runCatching { helper.closeCamera() }
+        Log.i(tag, "UVC 已释放")
     }
 }
