@@ -70,8 +70,8 @@
 
         <FrameLayout
             android:id="@+id/cameraPreviewContainer"
-            android:layout_width="520dp"
-            android:layout_height="292dp"
+            android:layout_width="384dp"
+            android:layout_height="220dp"
             android:background="@drawable/bg_tv_card"
             android:focusable="true"
             android:padding="3dp">
@@ -97,46 +97,82 @@
             android:id="@+id/waitingHint"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="28dp"
+            android:layout_marginTop="16dp"
             android:text="@string/tv_waiting_title"
             android:textColor="@color/tv_text_primary"
-            android:textSize="28sp"
+            android:textSize="22sp"
             android:textStyle="bold" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="4dp"
             android:text="@string/tv_waiting_hint"
             android:textColor="@color/tv_text_secondary"
-            android:textSize="15sp" />
+            android:textSize="13sp" />
 
-        <!-- 呼叫手机（TV 主动发起通话） -->
+        <!-- 呼叫操作区：空闲=呼叫手机，呼叫中=取消（同一位置互斥显示，避免与状态行重叠） -->
         <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="32dp"
+            android:layout_marginTop="18dp"
             android:gravity="center"
-            android:orientation="vertical">
+            android:orientation="horizontal">
 
-            <ImageButton
-                android:id="@+id/callPhoneButton"
-                android:layout_width="72dp"
-                android:layout_height="72dp"
-                android:background="@drawable/bg_tv_circle_green"
-                android:contentDescription="@string/tv_call_phone"
-                android:focusable="true"
-                android:scaleType="centerInside"
-                android:src="@drawable/ic_call"
-                app:tint="#FFFFFF" />
-
-            <TextView
+            <LinearLayout
+                android:id="@+id/callGroup"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:text="@string/tv_call_phone"
-                android:textColor="@color/tv_text_secondary"
-                android:textSize="14sp" />
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <ImageButton
+                    android:id="@+id/callPhoneButton"
+                    android:layout_width="56dp"
+                    android:layout_height="56dp"
+                    android:background="@drawable/bg_tv_circle_green"
+                    android:contentDescription="@string/tv_call_phone"
+                    android:focusable="true"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_call"
+                    app:tint="#FFFFFF" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="@string/tv_call_phone"
+                    android:textColor="@color/tv_text_secondary"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/cancelGroup"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <ImageButton
+                    android:id="@+id/hangupButton"
+                    android:layout_width="56dp"
+                    android:layout_height="56dp"
+                    android:background="@drawable/bg_tv_circle_red"
+                    android:contentDescription="@string/tv_cancel_call"
+                    android:focusable="true"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_call_end"
+                    app:tint="#FFFFFF" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="@string/tv_cancel_call"
+                    android:textColor="@color/tv_text_secondary"
+                    android:textSize="12sp" />
+            </LinearLayout>
         </LinearLayout>
     </LinearLayout>
 
@@ -322,21 +358,5 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- 通话中挂断（保留 id） -->
-    <ImageButton
-        android:id="@+id/hangupButton"
-        android:layout_width="80dp"
-        android:layout_height="80dp"
-        android:layout_marginBottom="96dp"
-        android:background="@drawable/bg_tv_circle_red"
-        android:contentDescription="@string/tv_hangup_button"
-        android:focusable="true"
-        android:scaleType="centerInside"
-        android:src="@drawable/ic_call_end"
-        android:visibility="gone"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:tint="#FFFFFF" />
 
 </androidx.constraintlayout.widget.ConstraintLayout>

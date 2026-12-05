@@ -453,10 +453,10 @@ class MainActivity : AppCompatActivity() {
         }
         binding.callStateText.text = text
 
-        // 呼叫按钮仅空闲可见；呼叫中显示「取消」（复用 hangupButton）
-        binding.callPhoneButton.visibility =
+        // 呼叫操作区：仅空闲显示「呼叫手机」；呼叫中同位置互斥显示「取消」（hangupButton）
+        binding.callGroup.visibility =
             if (state == CallState.IDLE) android.view.View.VISIBLE else android.view.View.GONE
-        binding.hangupButton.visibility =
+        binding.cancelGroup.visibility =
             if (state == CallState.CALLING) android.view.View.VISIBLE else android.view.View.GONE
 
         if (state == CallState.IDLE) {
